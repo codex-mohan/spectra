@@ -70,7 +70,7 @@ const ICON_BY_SOURCE: Record<string, IconSpec> = {
 
 const FALLBACK_ICON = ICON_BY_SOURCE.builtin!;
 
-/** Footer glyphs from the same Material Design family as the file badges. */
+/** Footer and transcript glyphs from the same Material Design family as the file badges. */
 const STATUS_GLYPHS = {
 	folder: { nerd: '\u{f024b}', plain: '▸' },
 	branch: { nerd: '\u{f062c}', plain: '⑂' },
@@ -80,6 +80,7 @@ const STATUS_GLYPHS = {
 	tools: { nerd: '\u{f05b7}', plain: '⚒' },
 	lsp: { nerd: '\u{f0349}', plain: '⌕' },
 	mcp: { nerd: '\u{f0431}', plain: '⬢' },
+	tool: { nerd: '\u{f0493}', plain: '⚙' }, // md-cog — generic/unknown tool card
 } as const;
 
 export type StatusGlyphName = keyof typeof STATUS_GLYPHS;

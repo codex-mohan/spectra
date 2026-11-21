@@ -49,6 +49,8 @@
 - Render tree: OpenTUI `box`/`text`/`textarea`/`scrollbox` nodes; the shell writes UI through the renderer rather than stdout.
 - Overlays emitted in JSX order after the route body: command palette, slash/arg/file autocomplete, one `dialogStep` dialog, update dialog, message controls, permission dialog, ask menu, toast container (`app.tsx:1069-1492`).
 - `MessageView` is memoized; only the message whose object changed re-renders. The transcript's scrollbox uses viewport culling.
+- Tool headers share one right-edge status slot: an 80 ms braille spinner (`ToolSpinner`, frames from `theme.ts` `SPINNER`) while `msg.streaming` is set, then a green `✓` or red `✗` with a one-cell right margin once the tool finishes. `InlineTool`, `BlockTool`, and the bash, write, edit, todo, job, memory, skill, find_skills, web_search, and lsp views all use it, so completion does not shift the header.
+- Unknown tools fall back to the generic card, whose glyph is `glyphFor('tool')` — Material Design md-cog under Nerd Font coverage, plain `⚙` when `hasNerdFont()` reports none.
 - Transcript messages are persisted through `SessionStore.addMessage`/`save`; assistant metadata gains `turnDurationMs`, `turnTokens`, `turnTotals`, `patch`, `contextUsage`, `turnStatus` (`use-chat-submit.ts:540-635`).
 - The assistant footer (agent · model · duration · tokens · done) renders only on the assistant message carrying `turnStatus`, which is set at `agent_end`. Intermediate tool-loop assistant messages keep their per-call usage but render no footer. The final footer uses aggregated `turnTotals` when present.
 - Terminal title is set at mount and on session load/switch (`setTerminalTitle`, `formatSessionTitle`).

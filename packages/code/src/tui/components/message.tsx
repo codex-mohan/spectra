@@ -1,5 +1,5 @@
-import { memo, useState } from 'react';
-import { c, mdStyle, mdStyleMuted } from '../theme.js';
+import { memo, useEffect, useState } from 'react';
+import { c, mdStyle, mdStyleMuted, SPINNER } from '../theme.js';
 import type { ChatMessage, ContentBlock, TodoPhase, TodoState, TodoStatus } from '../types.js';
 import type { PromptAttachment } from '../prompt-bar.js';
 import stripAnsi from 'strip-ansi';
@@ -10,7 +10,7 @@ import { formatAttachmentBadge, formatAttachmentMetadata, getDisplayIcon, getFil
 import { askToolDetailsSchema, type AskQuestionResult } from '../../tools/ask.js';
 import { showToast } from './toast.js';
 import { prepareMarkdown } from '../utils/markdown-render.js';
-import { iconForJob } from '../utils/icons.js';
+import { glyphFor, iconForJob } from '../utils/icons.js';
 
 // OpenCode-style SplitBorder — only vertical bar on the left
 const SB = {
@@ -72,8 +72,18 @@ function DiffContent(props: { text: string; filePath?: string }) {
 	);
 }
 
-function InlineTool(props: { icon: string; title: string; titleContent?: any; meta?: string; color?: string; titleColor?: string; marginTop?: number; status?: 'success' | 'error' }) {
-	const statusIcon = props.status === 'success' ? ' ✓' : props.status === 'error' ? ' ✗' : '';
+/** Braille spinner used in tool headers while a tool is still running. Reserves the right-edge status slot. */
+function ToolSpinner({ color = c.accent, leading = false }: { color?: string; leading?: boolean }) {
+	const [frame, setFrame] = useState(0);
+	useEffect(() => {
+		const id = setInterval(() => setFrame((f) => (f + 1) % SPINNER.length), 80);
+		return () => clearInterval(id);
+	}, []);
+	return <text fg={color} flexShrink={0} wrapMode="none" paddingRight={1}>{leading ? ` ${SPINNER[frame]}` : SPINNER[frame]}</text>;
+}
+
+function InlineTool(props: { icon: string; title: string; titleContent?: any; meta?: string; color?: string; titleColor?: string; marginTop?: number; status?: 'success' | 'error'; running?: boolean }) {
+	const statusIcon = props.status === 'success' ? '✓' : props.status === 'error' ? '✗' : '';
 	const statusColor = props.status === 'success' ? c.success : props.status === 'error' ? c.error : undefined;
 	return (
 		<box flexDirection="row" paddingLeft={3} marginTop={props.marginTop ?? 0} overflow="hidden">
@@ -81,13 +91,13 @@ function InlineTool(props: { icon: string; title: string; titleContent?: any; me
 				{props.titleContent || <><text fg={props.titleColor || c.tool} flexShrink={0}>{props.icon} </text><text fg={props.titleColor || c.tool} wrapMode="none" truncate flexShrink={1}>{props.title}</text></>}
 			</box>
 			{props.meta ? <text fg={props.color || c.dim} flexShrink={0} wrapMode="none"> {props.meta}</text> : null}
-			{statusIcon ? <text fg={statusColor} flexShrink={0} wrapMode="none">{statusIcon}</text> : null}
+			{props.running ? <ToolSpinner leading color={statusColor ?? props.color ?? c.accent} /> : statusIcon ? <text fg={statusColor} flexShrink={0} wrapMode="none" paddingRight={1}> {statusIcon}</text> : null}
 		</box>
 	);
 }
 
-function BlockTool(props: { title: string; titleContent?: any; titleColor?: string; borderColor?: string; children: any; marginTop?: number; status?: 'success' | 'error' }) {
-	const statusIcon = props.status === 'success' ? ' ✓' : props.status === 'error' ? ' ✗' : '';
+function BlockTool(props: { title: string; titleContent?: any; titleColor?: string; borderColor?: string; children: any; marginTop?: number; status?: 'success' | 'error'; running?: boolean }) {
+	const statusIcon = props.status === 'success' ? '✓' : props.status === 'error' ? '✗' : '';
 	const statusColor = props.status === 'success' ? c.success : props.status === 'error' ? c.error : undefined;
 	return (
 		<box
@@ -106,7 +116,7 @@ function BlockTool(props: { title: string; titleContent?: any; titleColor?: stri
 				<box flexDirection="row" flexGrow={1} flexShrink={1} overflow="hidden">
 					{props.titleContent || <text fg={props.titleColor || c.tool} wrapMode="none" truncate flexShrink={1}>{props.title}</text>}
 				</box>
-				{statusIcon ? <text fg={statusColor} flexShrink={0} wrapMode="none">{statusIcon}</text> : null}
+				{props.running ? <ToolSpinner color={statusColor ?? props.borderColor ?? c.accent} /> : statusIcon ? <text fg={statusColor} flexShrink={0} wrapMode="none" paddingLeft={1} paddingRight={1}>{statusIcon}</text> : null}
 			</box>
 			<box paddingLeft={2}>{props.children}</box>
 		</box>
@@ -246,7 +256,7 @@ function TodoPhaseView({ phase, index }: { phase: TodoPhase; index: number }) {
 	);
 }
 
-function TodoToolView({ state, marginTop }: { state: TodoState; marginTop: number }) {
+function TodoToolView({ state, running, marginTop }: { state: TodoState; running: boolean; marginTop: number }) {
 	const counts = countTasks(state);
 	return (
 		<box
@@ -265,6 +275,7 @@ function TodoToolView({ state, marginTop }: { state: TodoState; marginTop: numbe
 				<text fg={c.accent}>☑</text>
 				<text fg={c.accent} attributes={1}>Todo</text>
 				<text fg={c.dim}>{counts.done}/{counts.total} tasks</text>
+				{running ? <ToolSpinner color={c.accent} /> : null}
 			</box>
 			<box flexDirection="column" paddingLeft={2}>
 				{state.phases.length === 0 ? (
@@ -335,7 +346,7 @@ function parseMemoryOutput(output: string): { entries: string[]; used: number; l
 	return { entries: [], used, limit };
 }
 
-function MemoryToolView({ args, output, isError, marginTop }: { args: Record<string, unknown>; output: string; isError: boolean; marginTop: number }) {
+function MemoryToolView({ args, output, isError, running, marginTop }: { args: Record<string, unknown>; output: string; isError: boolean; running: boolean; marginTop: number }) {
 	const target = String(args.target || 'memory');
 	const action = String(args.action || 'read');
 	const scope = MEMORY_SCOPES[target] || MEMORY_SCOPES.memory;
@@ -360,7 +371,7 @@ function MemoryToolView({ args, output, isError, marginTop }: { args: Record<str
 				<text fg={borderColor}>{scope.icon}</text>
 				<text fg={borderColor} attributes={1}>{scope.label}</text>
 				<text fg={c.dim}>· {action}</text>
-				<text fg={isError ? c.error : scope.color}> {statusIcon}</text>
+				{running ? <ToolSpinner color={scope.color} /> : <text fg={isError ? c.error : scope.color} paddingRight={1}> {statusIcon}</text>}
 			</box>
 			<box flexDirection="column" paddingLeft={2} gap={0}>
 				{action === 'read' && parsed && parsed.entries.length > 0 ? (
@@ -438,7 +449,7 @@ function WebSearchToolView(props: {
 				<text fg={borderColor} attributes={1}>Web search</text>
 				<text fg={c.text} overflow="hidden" wrapMode="none" flexShrink={1}>{query ? `"${query}"` : ''}</text>
 				<text fg={c.dim}>· {results.length} results</text>
-				{props.isError ? <text fg={c.error}>✗</text> : pending ? null : <text fg={c.success}>✓</text>}
+				{props.isError ? <text fg={c.error} paddingRight={1}>✗</text> : props.streaming ? <ToolSpinner color={borderColor} /> : <text fg={c.success} paddingRight={1}>✓</text>}
 			</box>
 
 			<box flexDirection="column" paddingLeft={2} gap={0}>
@@ -603,7 +614,7 @@ function LspToolView(props: {
 				{newName ? <text fg={c.warn}>→ {newName}</text> : null}
 				{headerMeta ? <text fg={c.dim}>· {headerMeta}</text> : null}
 				{props.streaming ? <text fg={c.dim}>· preview</text> : null}
-				{props.isError ? <text fg={c.error}>✗</text> : pending ? null : <text fg={c.success}>✓</text>}
+				{props.isError ? <text fg={c.error} paddingRight={1}>✗</text> : props.streaming ? <ToolSpinner color={c.info} /> : <text fg={c.success} paddingRight={1}>✓</text>}
 			</box>
 
 			<box flexDirection="column" paddingLeft={2}>
@@ -715,7 +726,7 @@ function parseFindSkillsOutput(output: string): { query: string; matches: { name
 	return { query, matches };
 }
 
-function SkillToolView({ args, output, isError, marginTop }: { args: Record<string, unknown>; output: string; isError: boolean; marginTop: number }) {
+function SkillToolView({ args, output, isError, running, marginTop }: { args: Record<string, unknown>; output: string; isError: boolean; running: boolean; marginTop: number }) {
 	const name = String(args.name || '');
 	const skillArgs = String(args.args || '');
 	const borderColor = isError ? c.error : SKILL_COLOR;
@@ -746,7 +757,7 @@ function SkillToolView({ args, output, isError, marginTop }: { args: Record<stri
 				<text fg={borderColor} attributes={1}>Skill</text>
 				<text fg={c.text}>{name}</text>
 				{skillArgs ? <text fg={c.dim}>· {skillArgs}</text> : null}
-				<text fg={isError ? c.error : SKILL_COLOR}> {statusIcon}</text>
+				{running ? <ToolSpinner color={SKILL_COLOR} /> : <text fg={isError ? c.error : SKILL_COLOR} paddingRight={1}> {statusIcon}</text>}
 			</box>
 			{isError ? (
 				<box flexDirection="column" paddingLeft={2} gap={0}>
@@ -766,7 +777,7 @@ function SkillToolView({ args, output, isError, marginTop }: { args: Record<stri
 	);
 }
 
-function FindSkillsToolView({ args, output, isError, marginTop }: { args: Record<string, unknown>; output: string; isError: boolean; marginTop: number }) {
+function FindSkillsToolView({ args, output, isError, running, marginTop }: { args: Record<string, unknown>; output: string; isError: boolean; running: boolean; marginTop: number }) {
 	const { query, matches } = parseFindSkillsOutput(output);
 	const borderColor = isError ? c.error : SKILL_COLOR;
 	const statusIcon = isError ? '✗' : '✓';
@@ -790,7 +801,7 @@ function FindSkillsToolView({ args, output, isError, marginTop }: { args: Record
 				<text fg={borderColor}>◇</text>
 				<text fg={borderColor} attributes={1}>Skills</text>
 				<text fg={c.dim}>· {label}</text>
-				<text fg={isError ? c.error : SKILL_COLOR}> {statusIcon}</text>
+				{running ? <ToolSpinner color={SKILL_COLOR} /> : <text fg={isError ? c.error : SKILL_COLOR} paddingRight={1}> {statusIcon}</text>}
 			</box>
 			<box flexDirection="column" paddingLeft={2} gap={0}>
 				{noMatches ? (
@@ -881,7 +892,7 @@ function JobToolView({ args, details, output, isError, streaming, marginTop }: {
 	const id = row?.id || argId;
 	const header = JOB_OP_LABELS[op] ?? `Job ${op}`;
 	const statusColor = isError ? c.error : c.success;
-	const statusMark = streaming ? '…' : isError ? '✗' : '✓';
+	const statusMark = isError ? '✗' : '✓';
 	const lines = output ? output.split('\n').filter((line) => line.trim().length > 0) : [];
 	const firstLine = lines[0] ? lines[0].split(id).join(shortJobId(id)) : '';
 	const generation = job && typeof job.generation === 'number' ? job.generation : 0;
@@ -895,7 +906,7 @@ function JobToolView({ args, details, output, isError, streaming, marginTop }: {
 					<text fg={jobIcon.color} flexShrink={0}>{jobIcon.glyph} </text>
 					<text fg={c.tool} attributes={1} flexShrink={0}>{header}</text>
 					<text fg={c.dim} flexShrink={0}> · {listed.length} job{listed.length === 1 ? '' : 's'}</text>
-					<text fg={statusColor} flexShrink={0}> {statusMark}</text>
+					{streaming ? <ToolSpinner color={statusColor} /> : <text fg={statusColor} flexShrink={0} paddingRight={1}> {statusMark}</text>}
 				</box>
 				{listed.slice(0, 8).map((entry, index) => {
 					const item = jobRow(entry);
@@ -931,7 +942,7 @@ function JobToolView({ args, details, output, isError, streaming, marginTop }: {
 					{retries > 0 ? <text fg={c.dim} flexShrink={0}> · retries {retries}</text> : null}
 				</>
 			) : null}
-			<text fg={statusColor} flexShrink={0}> {statusMark}</text>
+			{streaming ? <ToolSpinner color={statusColor} /> : <text fg={statusColor} flexShrink={0} paddingRight={1}> {statusMark}</text>}
 		</box>
 	);
 }
@@ -1144,19 +1155,19 @@ export function renderMessageView({
 		}
 
 		if (tName === 'todo' && msg.todoState) {
-			return <TodoToolView state={msg.todoState} marginTop={mt} />;
+			return <TodoToolView state={msg.todoState} running={msg.streaming === true} marginTop={mt} />;
 		}
 		if (tName === 'ask' && normalizeAskResults(msg.toolDetails).length > 0) {
 			return <AskToolView details={msg.toolDetails!} marginTop={mt} />;
 		}
 		if (tName === 'memory') {
-			return <MemoryToolView args={argsObj} output={output} isError={toolError} marginTop={mt} />;
+			return <MemoryToolView args={argsObj} output={output} isError={toolError} running={msg.streaming === true} marginTop={mt} />;
 		}
 		if (tName === 'skill') {
-			return <SkillToolView args={argsObj} output={output} isError={toolError} marginTop={mt} />;
+			return <SkillToolView args={argsObj} output={output} isError={toolError} running={msg.streaming === true} marginTop={mt} />;
 		}
 		if (tName === 'find_skills') {
-			return <FindSkillsToolView args={argsObj} output={output} isError={toolError} marginTop={mt} />;
+			return <FindSkillsToolView args={argsObj} output={output} isError={toolError} running={msg.streaming === true} marginTop={mt} />;
 		}
 
 		// Reading tools: inline indicator only
@@ -1179,7 +1190,7 @@ export function renderMessageView({
 						color={c.text}
 						titleColor={readColor}
 						marginTop={mt}
-						status={toolError ? 'error' : 'success'}
+						status={toolError ? 'error' : 'success'} running={msg.streaming === true}
 						meta={range ? `${offset || 1}-${offset ? (offset + (limit || 1) - 1) : (limit || '?')}` : undefined}
 					/>
 				);
@@ -1194,7 +1205,7 @@ export function renderMessageView({
 						color={c.text}
 						titleColor={readColor}
 						marginTop={mt}
-						status={toolError ? 'error' : 'success'}
+						status={toolError ? 'error' : 'success'} running={msg.streaming === true}
 						meta={pattern + (dir ? ` in ${dir}` : '')}
 					/>
 				);
@@ -1209,7 +1220,7 @@ export function renderMessageView({
 						color={c.text}
 						titleColor={readColor}
 						marginTop={mt}
-						status={toolError ? 'error' : 'success'}
+						status={toolError ? 'error' : 'success'} running={msg.streaming === true}
 						meta={pattern + (dir ? ` in ${dir}` : '')}
 					/>
 				);
@@ -1222,7 +1233,7 @@ export function renderMessageView({
 					color={readColor}
 					titleColor={readColor}
 					marginTop={mt}
-					status={toolError ? 'error' : 'success'}
+					status={toolError ? 'error' : 'success'} running={msg.streaming === true}
 				/>
 			);
 		}
@@ -1256,6 +1267,7 @@ export function renderMessageView({
 						<box flexDirection="row" gap={1} paddingLeft={1}>
 							<text fg={borderColor} flexShrink={0}>{toolError ? '!' : '◆'}</text>
 							<text fg={c.dim} wrapMode="none" truncate flexShrink={1}>{title}</text>
+							<ToolSpinner color={c.accent} />
 							{isRunningInBackground ? (
 								<text fg={c.accent}>(running in background...)</text>
 							) : (
@@ -1342,6 +1354,7 @@ export function renderMessageView({
 						</box>
 						{exitCode !== null && <text fg={exitColor} flexShrink={0} wrapMode="none" paddingRight={1}>{exitCode === 0 && !toolError ? '✓' : '✗'} Exit {exitCode}</text>}
 						{exitCode === null && toolError && <text fg={c.error} flexShrink={0} wrapMode="none" paddingRight={1}>✗ Failed</text>}
+						{exitCode === null && !toolError && msg.streaming && <ToolSpinner color={shellColor} />}
 					</box>
 					<box paddingLeft={2}>
 						{output ? (
@@ -1387,7 +1400,7 @@ export function renderMessageView({
 					<box flexDirection="row" gap={0} overflow="hidden">
 						<text fg={writeColor} flexShrink={0}>{toolError ? 'Write failed' : 'Write'}</text>
 						{fileName ? <text fg={c.text} wrapMode="none" truncate flexShrink={1}> {getFileIcon(fileName)} {fileName}</text> : <text fg={c.dim} flexShrink={0}> ...</text>}
-						<text fg={writeColor} flexShrink={0}>{toolError ? ' ✗' : msg.streaming ? ' …' : ' ✓'}</text>
+						{toolError ? <text fg={writeColor} flexShrink={0} paddingRight={1}> ✗</text> : msg.streaming ? <ToolSpinner leading color={writeColor} /> : <text fg={writeColor} flexShrink={0} paddingRight={1}> ✓</text>}
 					</box>
 					<box flexDirection="column" paddingLeft={1}>
 						{dirPath ? <text fg={c.dim}>{dirPath}</text> : null}
@@ -1439,7 +1452,7 @@ export function renderMessageView({
 						<text height={1} fg={editColor} flexShrink={0}>{toolError ? 'Edit failed' : 'Edit'}</text>
 						{fileName ? <text fg={c.text} wrapMode="none" truncate flexShrink={1}> {getFileIcon(fileName)} {fileName}</text> : <text fg={c.dim} flexShrink={0}> ...</text>}
 						{dirPath ? <text fg={c.dim} wrapMode="none" truncate flexShrink={1}> {dirPath}</text> : null}
-						<text fg={editColor} flexShrink={0}>{toolError ? ' ✗' : msg.streaming ? ' …' : ' ✓'}</text>
+						{toolError ? <text fg={editColor} flexShrink={0} paddingRight={1}> ✗</text> : msg.streaming ? <ToolSpinner leading color={editColor} /> : <text fg={editColor} flexShrink={0} paddingRight={1}> ✓</text>}
 					</box>
 					{msg.streaming ? (
 						<box flexDirection="column" paddingLeft={1} gap={1}>
@@ -1511,29 +1524,30 @@ export function renderMessageView({
 			const url = argsObj.url || argsStr;
 			const displayTitle = toolError ? (url ? `Fetch failed: ${url}` : 'Fetch failed') : url ? `Fetch ${url}` : 'Fetch';
 			const fetchColor = toolError ? c.error : c.info;
-			if (!output) return <InlineTool icon={toolError ? '!' : '↗'} title={displayTitle} color={fetchColor} titleColor={fetchColor} marginTop={mt} status={toolError ? 'error' : msg.streaming ? undefined : 'success'} />;
+			if (!output) return <InlineTool icon={toolError ? '!' : '↗'} title={displayTitle} color={fetchColor} titleColor={fetchColor} marginTop={mt} status={toolError ? 'error' : msg.streaming ? undefined : 'success'} running={msg.streaming === true} />;
 			return (
-				<BlockTool title={displayTitle} titleColor={fetchColor} borderColor={fetchColor} marginTop={mt} status={toolError ? 'error' : 'success'}>
+				<BlockTool title={displayTitle} titleColor={fetchColor} borderColor={fetchColor} marginTop={mt} status={toolError ? 'error' : 'success'} running={msg.streaming === true}>
 					<TruncatedContent text={output} maxLines={MAX_GENERIC_LINES} color={toolError ? c.error : undefined} />
 				</BlockTool>
 			);
 		}
 
 		const genericColor = toolError ? c.error : c.tool;
+		const genericGlyph = glyphFor('tool');
 		if (!output) return (
 			<InlineTool
-				icon={toolError ? '!' : '⚙'}
+				icon={toolError ? '!' : genericGlyph}
 				title={toolError ? `${raw} failed` : raw}
 				titleContent={
 					<box flexDirection="row" gap={0}>
-						<text fg={genericColor} flexShrink={0}>⚙ {tName}</text>
+						<text fg={genericColor} flexShrink={0}>{genericGlyph} {tName}</text>
 						{argsStr ? <text fg={c.text} wrapMode="none" truncate flexShrink={1}> {argsStr}</text> : null}
 						{toolError ? <text fg={c.error} flexShrink={0}> failed</text> : null}
 					</box>
 				}
 				color={genericColor}
 				marginTop={mt}
-				status={toolError ? 'error' : 'success'}
+				status={toolError ? 'error' : 'success'} running={msg.streaming === true}
 			/>
 		);
 		const displayTitle = toolError ? `${argsStr ? `${tName} ${argsStr}` : tName} failed` : argsStr ? `${tName} ${argsStr}` : tName;
@@ -1542,7 +1556,7 @@ export function renderMessageView({
 				title={displayTitle}
 				titleContent={
 					<box flexDirection="row" gap={0}>
-						<text fg={genericColor} flexShrink={0}>⚙ {tName}</text>
+						<text fg={genericColor} flexShrink={0}>{genericGlyph} {tName}</text>
 						{argsStr ? <text fg={c.text} wrapMode="none" truncate flexShrink={1}> {argsStr}</text> : null}
 						{toolError ? <text fg={c.error} flexShrink={0}> failed</text> : null}
 					</box>
@@ -1550,7 +1564,7 @@ export function renderMessageView({
 				titleColor={genericColor}
 				borderColor={genericColor}
 				marginTop={mt}
-				status={toolError ? 'error' : 'success'}
+				status={toolError ? 'error' : 'success'} running={msg.streaming === true}
 			>
 				<TruncatedContent text={output} maxLines={MAX_GENERIC_LINES} color={toolError ? c.error : undefined} />
 				{msg.images?.map((image, index) => (
