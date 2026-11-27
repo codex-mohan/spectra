@@ -9,7 +9,7 @@ export interface SubagentBudget {
 }
 
 export interface SubagentConfig extends AgentConfig {
-	modelOverride?: Model;
+	modelOverride?: Model | string;
 	budget?: SubagentBudget;
 	signal?: AbortSignal;
 	label?: string;

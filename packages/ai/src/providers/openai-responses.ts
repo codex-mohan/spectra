@@ -36,14 +36,7 @@ import {
 	toolResultText,
 } from './shared.js';
 import { getProviderModels } from '../models.js';
-
-function getEnvApiKey(provider: string): string | undefined {
-	const keys: Record<string, string | undefined> = {
-		openai: process.env.OPENAI_API_KEY,
-		openaiCodex: process.env.OPENAI_API_KEY,
-	};
-	return keys[provider];
-}
+import { getProviderEnvApiKey } from './env-keys.js';
 
 function extractBase64FromDataUrl(url: string): string {
 	const comma = url.indexOf(',');
@@ -114,7 +107,7 @@ export function createOpenAIResponsesProvider(config: OpenAIResponsesProviderCon
 				};
 
 				try {
-					const apiKey = options?.apiKey ?? getEnvApiKey(model.provider);
+					const apiKey = options?.apiKey ?? getProviderEnvApiKey(model.provider);
 					if (!apiKey) {
 						output.stopReason = 'error';
 						output.errorMessage = `No API key for provider: ${model.provider}`;

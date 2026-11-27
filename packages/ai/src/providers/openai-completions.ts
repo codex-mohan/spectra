@@ -28,32 +28,7 @@ import {
 import { getProviderModels } from '../models.js';
 import type { DiscoveryContext, DiscoveryOutcome } from '../registry.js';
 import { normalizeModelRows } from '../discovery/shared.js';
-
-const LOCAL_NO_AUTH_PROVIDERS: Record<string, string> = {
-	ollama: 'ollama-local',
-	'lm-studio': 'lm-studio-local',
-	'llama-cpp': 'llama-cpp-local',
-	vllm: 'vllm-local',
-	sglang: 'sglang-local',
-};
-
-function getEnvApiKey(provider: string): string | undefined {
-	const keys: Record<string, string | undefined> = {
-		openai: process.env.OPENAI_API_KEY,
-		openaiCodex: process.env.OPENAI_API_KEY,
-		openrouter: process.env.OPENROUTER_API_KEY,
-		groq: process.env.GROQ_API_KEY,
-		azure: process.env.AZURE_OPENAI_API_KEY,
-		cerebras: process.env.CEREBRAS_API_KEY,
-		xai: process.env.XAI_API_KEY,
-		ollama: process.env.OLLAMA_API_KEY,
-		'lm-studio': process.env.LM_STUDIO_API_KEY,
-		'llama-cpp': process.env.LLAMA_CPP_API_KEY,
-		vllm: process.env.VLLM_API_KEY,
-		sglang: process.env.SGLANG_API_KEY,
-	};
-	return keys[provider] ?? LOCAL_NO_AUTH_PROVIDERS[provider];
-}
+import { getProviderEnvApiKey } from './env-keys.js';
 
 function extractBase64FromDataUrl(url: string): string {
 	const comma = url.indexOf(',');
@@ -126,7 +101,7 @@ export function createOpenAICompletionsProvider() {
 				};
 
 				try {
-					const apiKey = options?.apiKey ?? getEnvApiKey(model.provider);
+					const apiKey = options?.apiKey ?? getProviderEnvApiKey(model.provider);
 					if (!apiKey) {
 						output.stopReason = 'error';
 						output.errorMessage = `No API key for provider: ${model.provider}`;

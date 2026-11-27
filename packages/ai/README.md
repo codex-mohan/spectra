@@ -85,11 +85,23 @@ console.log(msg.content);
 | `openai-completions` | OpenAI Chat Completions | `OPENAI_API_KEY` |
 | `openai-responses` | OpenAI Responses API | `OPENAI_API_KEY` |
 | `openrouter` | OpenRouter (OpenAI-compatible) | `OPENROUTER_API_KEY` |
-| `groq`, `xai`, `deepseek`, `mistral`, `cerebras`, `google`, `fireworks-ai`, `togetherai`, `perplexity`, `cohere`, `moonshotai`, and others | OpenAI-compatible APIs | Provider-specific API key |
+| `openai` | Chat or Responses, chosen by `model.api` | `OPENAI_API_KEY` |
+| `groq`, `xai`, `deepseek`, `mistral`, `cerebras`, `google`, `fireworks-ai`, `togetherai`, `perplexity`, `cohere`, `moonshotai`, and others | OpenAI-compatible APIs | Derived `<PROVIDER>_API_KEY` (explicit names for irregular providers) |
 | `ollama`, `lm-studio`, `llama-cpp`, `vllm`, `sglang` | Local OpenAI-compatible runtimes | No API key; base URLs configurable with `*_BASE_URL` env vars |
 | `kimi-code`, `opencode-go`, `alibaba-coding-plan`, `zai-coding-plan`, and related coding-plan providers | OpenAI-compatible coding endpoints | Provider-specific API key or OAuth flow in Spectra Code |
 
 ## API
+
+### `resolveModel(spec)`
+
+Converts `"provider/model-id"` or `{ provider, id, api?, name? }` into a `Model`, filling `name` and `contextWindow` from the bundled catalog and defaulting `api`. The first `/` separates provider from model id.
+
+```typescript
+import { resolveModel } from "@mohanscodex/spectra-ai";
+
+const model = resolveModel("openai/gpt-4o");
+// { id: "gpt-4o", name: "GPT-4o", provider: "openai", api: "openai-chat" }
+```
 
 ### `stream(model, context, options?)`
 

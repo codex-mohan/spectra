@@ -30,6 +30,8 @@ const weatherTool = defineTool({
 - **Type inference** — `args` is typed as `z.infer<T>` — no manual casting needed
 - **`signal`** — AbortSignal for cancellation support
 - **`onUpdate`** — Report partial progress during long-running operations
+- **Return value** — a `ToolResult`, a plain string (sent as text), or an object (JSON text plus `details`). `textResult()` and `errorResult()` are exported for the explicit shape.
+- **Output validation** — add `outputSchema` to validate structured returns. `outputValidation: "strict"` (default) turns a mismatch into an error result; `"warn"` keeps the real result for side-effecting tools.
 
 ## Tool Execution Modes
 

@@ -3,11 +3,46 @@ import type { AgentTool, ToolResult, ToolUpdateCallback } from './types.js';
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 
+/** Values a tool may return: the transport shape, plain text, or structured data. */
+export type ToolReturn<TDetails = unknown> = ToolResult<TDetails> | string | Record<string, unknown>;
+
+function isToolResult<TDetails>(value: ToolReturn<TDetails>): value is ToolResult<TDetails> {
+	if (typeof value !== 'object' || value === null || !('content' in value) || !Array.isArray(value.content)) return false;
+	return value.content.every((block: unknown) => typeof block === 'object' && block !== null && 'type' in block);
+}
+
+function normalizeToolResult<TDetails>(
+	value: ToolReturn<TDetails>,
+	output: { toolName: string; schema?: z.ZodType; validation: 'strict' | 'warn' },
+): ToolResult<TDetails> {
+	if (typeof value === 'string') return textResult<TDetails>(value);
+	if (isToolResult(value)) return value;
+	let data: unknown = value;
+	if (output.schema) {
+		const parsed = output.schema.safeParse(value);
+		if (!parsed.success) {
+			const message = `Invalid output for tool "${output.toolName}": ${parsed.error.message}`;
+			if (output.validation === 'strict') return errorResult<TDetails>(message);
+		} else {
+			data = parsed.data;
+		}
+	}
+	return {
+		content: [{ type: 'text', text: JSON.stringify(data) ?? String(data) } as TextContent],
+		// Structured returns are surfaced to app-side consumers; the generic is the caller's declared detail type.
+		details: data as TDetails,
+	};
+}
+
 export function defineTool<T extends z.ZodType, TDetails = unknown>(schema: {
 	name: string;
 	label?: string;
 	description: string;
 	parameters: T;
+	/** Validate a structured object return before it reaches the model. */
+	outputSchema?: z.ZodType;
+	/** `strict` (default) returns an error result on mismatch; `warn` keeps the real result. */
+	outputValidation?: 'strict' | 'warn';
 	promptGuidelines?: string[];
 	execute: (
 		args: z.infer<T>,
@@ -17,7 +52,7 @@ export function defineTool<T extends z.ZodType, TDetails = unknown>(schema: {
 			onUpdate?: ToolUpdateCallback<TDetails>;
 			sessionId?: string;
 		},
-	) => Promise<ToolResult<TDetails>>;
+	) => Promise<ToolReturn<TDetails>>;
 }): AgentTool<TDetails> {
 	const jsonSchema = zodToJsonSchema(schema.parameters, {
 		target: 'openApi3',
@@ -43,21 +78,26 @@ export function defineTool<T extends z.ZodType, TDetails = unknown>(schema: {
 			onUpdate?: ToolUpdateCallback<TDetails>,
 			context?: { sessionId?: string },
 		) => {
-			return schema.execute(args as z.infer<T>, {
+			const result = await schema.execute(args as z.infer<T>, {
 				toolCallId,
 				signal,
 				onUpdate,
 				...(context?.sessionId ? { sessionId: context.sessionId } : {}),
 			});
+			return normalizeToolResult(result, {
+				toolName: schema.name,
+				schema: schema.outputSchema,
+				validation: schema.outputValidation ?? 'strict',
+			});
 		},
 	};
 }
 
-export function textResult(text: string): ToolResult {
+export function textResult<TDetails = unknown>(text: string): ToolResult<TDetails> {
 	return { content: [{ type: 'text', text } as TextContent] };
 }
 
-export function errorResult(message: string): ToolResult {
+export function errorResult<TDetails = unknown>(message: string): ToolResult<TDetails> {
 	return {
 		content: [{ type: 'text', text: message } as TextContent],
 		isError: true,

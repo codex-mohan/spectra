@@ -19,6 +19,7 @@
 ## Registration / gating
 
 - `registerProvider(provider)` writes into a module-level `Map<string, Provider>` keyed by `provider.name`; re-registering the same name overwrites it.
+- Lookups are alias-aware: `getProvider`, `getModels`, `discoverProviderModels`, and `stream` resolve canonical `openai` to `openai-responses` when `model.api === 'openai-responses'` and to `openai-completions` otherwise. A directly registered name always wins, and `listProviders()` still reports only registered ids so UI provider lists do not duplicate OpenAI.
 - `initProviders()` is called at the bottom of `register-builtins.ts`, so importing the package registers: `anthropic`, `openai-completions`, `openai-responses`, `openrouter`, `openai-codex`, and OpenAI-compatible wrappers for `groq`, `xai`, `deepseek`, `mistral`, `cerebras`, `google`, `fireworks-ai`, `togetherai`, `perplexity`, `cohere`, `novita-ai`, `moonshotai`, `chutes`, `minimax`, `huggingface`, `nvidia`, `zai`, `github-copilot`, `digitalocean`, `snowflake-cortex`, coding-plan variants, `opencode-go`/`opencode-zen`, and local runtimes (`ollama`, `lm-studio`, `llama-cpp`, `vllm`, `sglang`) whose base URLs come from `OLLAMA_BASE_URL` and friends.
 - Enabled by: the `provider` string on `Model`. There is no separate enable flag; a provider without a model is simply unused.
 - Permission profile: network. The registry performs no authorization of its own.
@@ -27,7 +28,7 @@
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `model` | `Model` | yes | Includes `provider`, `api`, `baseUrl`, `headers`, `maxTokens`, optional `cost`. |
+| `model` | `Model` | yes | Includes `provider`, optional `api`, `baseUrl`, `headers`, `maxTokens`, `contextWindow`, `input`, `reasoningEfforts`, `tools`, optional `cost`. `resolveModel()` fills `name`/`contextWindow` from the catalog and defaults `api` from a `"provider/model-id"` string or `{ provider, id }`. |
 | `context` | `Context` | yes | `systemPrompt`, canonical `messages`, tool definitions, optional developer `contextMessages`. |
 | `options.apiKey` | `string` | no | Highest-priority credential; falls back to the transport's env lookup. |
 | `options.headers` | `Record<string,string>` | no | Merged over model headers where the transport supports it. |
@@ -46,9 +47,9 @@
 ## Flow
 
 1. Caller (usually `Agent.doStream`) calls `stream(model, context, options)`.
-2. `registry.ts` looks up `model.provider`; a miss throws `No provider registered for: <name>. Available: …`.
+2. `registry.ts` resolves the provider for `model.provider` (canonical `openai` aliases to a transport using `model.api`); a miss throws `No provider registered for: <name>. Available: …`.
 3. The provider creates an `AssistantMessageEventStream`, then runs its transport asynchronously.
-4. Credential resolution is `options?.apiKey ?? getEnvApiKey(model.provider)` inside the transport (`anthropic.ts:320`, `openai-completions.ts:129`, `openai-responses.ts:117`).
+4. Credential resolution is `options?.apiKey ?? getProviderEnvApiKey(model.provider)`. `providers/env-keys.ts` holds explicit irregular env names, derives `<PROVIDER>_API_KEY` for the rest, and covers the whole OpenAI family (`openai`, `openai-completions`, `openai-responses`) with `OPENAI_API_KEY`.
 5. Without a key the transport emits a synthetic `start` carrying a `stopReason: 'error'` message and an `error` event, then ends; it does not throw (`anthropic.ts:322-338`).
 6. Messages are lowered into the vendor shape (Anthropic blocks, Chat Completions messages, Responses input); tool results are folded to text and images are replayed in a follow-up user turn with `TOOL_RESULT_IMAGE_NOTE`.
 7. SDK deltas update the partial `AssistantMessage` in place and push `text_delta`/`thinking_delta`/`toolcall_delta`; `toolcall_end` carries the assembled `ToolCall`.

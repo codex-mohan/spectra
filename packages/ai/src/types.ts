@@ -212,6 +212,14 @@ export interface Model {
 	baseUrl?: string;
 	reasoning?: boolean;
 	maxTokens?: number;
+	/** Total prompt+completion window reported by the catalog or provider. */
+	contextWindow?: number;
+	/** Input modalities the model accepts. Omitted means text only. */
+	input?: Array<'text' | 'image' | 'file'>;
+	/** Supported reasoning effort values, when the model exposes them. */
+	reasoningEfforts?: string[];
+	/** Whether the model supports tool calling. Omitted means unknown. */
+	tools?: boolean;
 	/** Rate card for this model/provider; falls back to the pricing table when absent. */
 	cost?: ModelCost;
 	headers?: Record<string, string>;

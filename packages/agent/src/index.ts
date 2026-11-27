@@ -1,5 +1,6 @@
 export { Agent } from './agent.js';
-export { defineTool } from './define-tool.js';
+export { defineTool, textResult, errorResult } from './define-tool.js';
+export type { ToolReturn } from './define-tool.js';
 export { runSubagent } from './subagent.js';
 export type {
 	Skill,
@@ -34,6 +35,10 @@ export type {
 	AgentEventListener,
 	AgentState,
 	AgentConfig,
+	AgentGenerateResult,
+	AgentGenerateOptions,
+	AgentRunOptions,
+	AgentStructuredResult,
 	RetryContext,
 	RetryDecision,
 	ProvenanceConfig,

@@ -15,10 +15,11 @@ initProviders(); // auto-called on import — registers all built-in providers
 | Provider Key | API Type | SDK Used |
 |---|---|---|
 | `anthropic` | `anthropic-messages` | `@anthropic-ai/sdk` |
-| `openai-completions` | `openai-completions` | `openai` (Chat Completions) |
-| `openai-responses` | `openai-responses` | `openai` (Responses API) |
-| `groq` | `openai-completions` | `openai` (Groq endpoint) |
-| `openrouter` | `openai-completions` | `openai` (OpenRouter endpoint) |
+| `openai` | `openai-chat` or `openai-responses` | `openai` (selects the transport from `Model.api`) |
+| `openai-completions` | `openai-chat` | `openai` (Chat Completions; legacy id) |
+| `openai-responses` | `openai-responses` | `openai` (Responses API; legacy id) |
+| `groq` | `openai-chat` | `openai` (Groq endpoint) |
+| `openrouter` | `openai-chat` | `openai` (OpenRouter endpoint) |
 
 ### OpenAI-Compatible Providers
 
@@ -43,7 +44,7 @@ These providers wrap the OpenAI Chat Completions API with their respective base 
 | `nvidia` | `https://integrate.api.nvidia.com/v1` |
 | `zai` | `https://api.z.ai/v1` |
 
-All 21 providers are registered automatically when the module loads via `register-builtins.ts`.
+All built-in providers are registered automatically when the module loads via `register-builtins.ts`; `listProviders()` returns the current set.
 
 ## Model Registry
 
@@ -82,7 +83,7 @@ export function getProviderModels(providerId: string): ModelEntry[] {
 }
 ```
 
-The generated file typically contains **4,000+ models** across **150+ providers**. Top providers include Anthropic, OpenAI, Google, Meta, Mistral, and dozens of hosting platforms.
+The generated file contains thousands of models across hundreds of provider keys; the exact counts depend on the upstream sources at build time.
 
 ### Accessing Models
 
@@ -100,6 +101,10 @@ const models = await getModels("anthropic");
 const providers = listProviders();
 // ["anthropic", "openai-completions", "openai-responses", "groq", "openrouter", "xai", ...]
 ```
+
+::: tip
+Catalog keys and registry keys are not always identical. `getProviderModels("openai")` is the catalog bucket used by the OpenAI transports, while `getModels("openai")` resolves through the canonical provider alias and returns that bucket. Prefer `getModels()` or `resolveModel()` when working with registry ids.
+:::
 
 ### Provider `listModels` Integration
 
@@ -128,27 +133,45 @@ The script requires network access to fetch from OpenRouter and models.dev. If e
 ## Using a Provider
 
 ```typescript
-const agent = new Agent({
-  model: {
-    id: "claude-sonnet-4-20250514",
-    name: "Claude Sonnet 4",
-    provider: "anthropic",
-    api: "anthropic-messages",
-  },
-});
+import { Agent } from "@mohanscodex/spectra-agent";
+
+const agent = new Agent({ model: "anthropic/claude-sonnet-4-20250514" });
 ```
+
+`model` accepts a `"provider/model-id"` string or a full `Model` object. Use the string unless you need to override the protocol, base URL, headers, or capabilities.
+
+### Resolving a Model
+
+`resolveModel()` converts the string form outside the agent and validates the provider:
+
+```typescript
+import { resolveModel } from "@mohanscodex/spectra-ai";
+
+const model = resolveModel("openai/gpt-4o");
+// { id: "gpt-4o", name: "GPT-4o", provider: "openai", api: "openai-chat" }
+
+const responses = resolveModel({ provider: "openai", id: "gpt-4o", api: "openai-responses" });
+const openrouter = resolveModel("openrouter/anthropic/claude-sonnet-4");
+// provider: "openrouter", id: "anthropic/claude-sonnet-4"
+```
+
+The first `/` separates provider from model id, so vendor-prefixed ids survive. When the bundled catalog has no entry (discovered or custom endpoints), `name` falls back to the model id.
 
 ### Model Object
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `id` | `string` | Yes | Model identifier (e.g., `gpt-4o`, `claude-sonnet-4-20250514`) |
-| `name` | `string` | Yes | Display name |
-| `provider` | `string` | Yes | Provider registry key (must match a registered provider) |
-| `api` | `string` | Yes | API type within the provider |
+| `provider` | `string` | Yes | Provider registry key; `openai` resolves to the built-in OpenAI transports |
+| `name` | `string` | No | Display name; filled from the catalog by `resolveModel()` |
+| `api` | `string` | No | Protocol. For `provider: "openai"`, `openai-responses` selects the Responses transport; anything else uses Chat Completions |
 | `baseUrl` | `string` | No | Override API endpoint |
 | `reasoning` | `boolean` | No | Enable reasoning mode |
 | `maxTokens` | `number` | No | Max tokens in response |
+| `contextWindow` | `number` | No | Prompt+completion window; filled from the catalog by `resolveModel()` |
+| `input` | `("text" \| "image" \| "file")[]` | No | Accepted input modalities |
+| `reasoningEfforts` | `string[]` | No | Supported effort values |
+| `tools` | `boolean` | No | Whether the model supports tool calling |
 | `headers` | `Record<string, string>` | No | Custom headers |
 
 ## API Keys
@@ -160,7 +183,7 @@ export ANTHROPIC_API_KEY="sk-ant-..."
 export OPENAI_API_KEY="sk-..."
 ```
 
-The providers automatically read these from `process.env`.
+The providers automatically read these from `process.env`. Resolution order is `getApiKey` → `streamOptions.apiKey` → environment. Each provider has a conventional variable (`DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `GOOGLE_API_KEY`, …); irregular names are handled explicitly (`OPENROUTER_API_KEY`, `TOGETHER_API_KEY`, `FIREWORKS_API_KEY`, `HF_TOKEN`).
 
 ### Dynamic Resolution
 

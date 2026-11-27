@@ -7,8 +7,12 @@ import type {
 	ToolCall,
 	ToolResultMessage,
 	ProviderErrorDetails,
+	TextContent,
 } from '@mohanscodex/spectra-ai';
-import { normalizeProviderError, stream, EventStream } from '@mohanscodex/spectra-ai';
+import { normalizeProviderError, resolveModel, stream, EventStream } from '@mohanscodex/spectra-ai';
+import type { Usage, UsageCost } from '@mohanscodex/spectra-ai';
+import type { ZodType } from 'zod';
+import { zodToJsonSchema } from 'zod-to-json-schema';
 import { RepetitionDetector, type RepetitionDetection } from './repetition.js';
 import type {
 	AgentTool,
@@ -26,6 +30,10 @@ import type {
 	RetryDecision,
 	AgentQueueMode,
 	ContextMessage,
+	AgentGenerateResult,
+	AgentGenerateOptions,
+	AgentRunOptions,
+	AgentStructuredResult,
 } from './types.js';
 
 type EmitFn = (event: AgentEvent) => void | Promise<void>;
@@ -142,6 +150,84 @@ class AgentEventStream extends EventStream<AgentEvent, Message[]> {
 	}
 }
 
+function aggregateUsage(messages: readonly Message[]): Usage {
+	const totals: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+	const cost: UsageCost = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+	let hasCost = false;
+	let inputUncached: number | undefined;
+	for (const message of messages) {
+		if (message.role !== 'assistant') continue;
+		totals.input += message.usage.input;
+		totals.output += message.usage.output;
+		totals.cacheRead += message.usage.cacheRead;
+		totals.cacheWrite += message.usage.cacheWrite;
+		totals.totalTokens += message.usage.totalTokens;
+		if (message.usage.inputUncached !== undefined) inputUncached = (inputUncached ?? 0) + message.usage.inputUncached;
+		if (message.usage.cost) {
+			hasCost = true;
+			cost.input += message.usage.cost.input;
+			cost.output += message.usage.cost.output;
+			cost.cacheRead += message.usage.cost.cacheRead;
+			cost.cacheWrite += message.usage.cost.cacheWrite;
+			cost.total += message.usage.cost.total;
+		}
+	}
+	if (inputUncached !== undefined) totals.inputUncached = inputUncached;
+	if (hasCost) totals.cost = cost;
+	return totals;
+}
+
+function structuredOutputInstruction(schema: ZodType): string {
+	const jsonSchema = zodToJsonSchema(schema, { target: 'openApi3' });
+	return [
+		'Respond with ONLY a JSON value that conforms to this JSON Schema.',
+		'Do not wrap it in markdown fences and do not add prose.',
+		'',
+		JSON.stringify(jsonSchema),
+	].join('\n');
+}
+
+function extractJsonText(text: string): string {
+	const trimmed = text.trim();
+	const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+	const candidate = fenced?.[1]?.trim() ?? trimmed;
+	try {
+		JSON.parse(candidate);
+		return candidate;
+	} catch {
+		// Fall through to bracket extraction.
+	}
+	for (const [open, close] of [['{', '}'], ['[', ']']] as const) {
+		const start = candidate.indexOf(open);
+		const end = candidate.lastIndexOf(close);
+		if (start < 0 || end <= start) continue;
+		const slice = candidate.slice(start, end + 1);
+		try {
+			JSON.parse(slice);
+			return slice;
+		} catch {
+			// Try the other bracket pair.
+		}
+	}
+	return candidate;
+}
+
+function parseStructuredOutput<T>(text: string, schema: ZodType<T>): T {
+	const candidate = extractJsonText(text);
+	let value: unknown;
+	try {
+		value = JSON.parse(candidate);
+	} catch {
+		const preview = candidate.length > 400 ? `${candidate.slice(0, 400)}…` : candidate;
+		throw new Error(`Structured output is not valid JSON: ${preview}`);
+	}
+	const parsed = schema.safeParse(value);
+	if (!parsed.success) {
+		throw new Error(`Structured output validation failed: ${parsed.error.message}`);
+	}
+	return parsed.data;
+}
+
 export class Agent {
 	private tools = new Map<string, AgentTool>();
 	private listeners: AgentEventListener[] = [];
@@ -175,9 +261,11 @@ export class Agent {
 	private repetitionDetector?: RepetitionDetector;
 	private repetitionWarnOnly = false;
 	private outputWarnBytes?: number;
+	private _runMaxTurns?: number;
+	private _runContextMessages?: readonly ContextMessage[];
 
 	constructor(config: AgentConfig) {
-		this.model = config.model;
+		this.model = resolveModel(config.model, { validateProvider: false });
 		this.systemPrompt = config.systemPrompt;
 		this.maxTurns = config.maxTurns;
 		this.toolExecution = config.toolExecution ?? 'parallel';
@@ -271,13 +359,15 @@ export class Agent {
 		this._streamingMessage = undefined;
 		this._pendingToolCalls = new Set();
 		this._errorMessage = undefined;
+		this._runMaxTurns = undefined;
+		this._runContextMessages = undefined;
 		this.steeringQueue.clear();
 		this.followUpQueue.clear();
 	}
 
 	async *run(
 		input: string | Message | Message[],
-		options?: { signal?: AbortSignal },
+		options?: AgentRunOptions,
 	): AsyncGenerator<AgentEvent> {
 		const agentStream = new AgentEventStream();
 		const emit: EmitFn = async (event) => {
@@ -310,6 +400,8 @@ export class Agent {
 		}
 		this._isStreaming = true;
 		this._errorMessage = undefined;
+		this._runMaxTurns = options?.maxTurns;
+		this._runContextMessages = options?.contextMessages;
 
 		for (const msg of userMessages) {
 			this._messages.push(msg);
@@ -335,6 +427,8 @@ export class Agent {
 				this._streamingMessage = undefined;
 				this._pendingToolCalls = new Set();
 				this.abortController = null;
+				this._runMaxTurns = undefined;
+				this._runContextMessages = undefined;
 			});
 
 		// Yield events to consumer as they arrive during streaming
@@ -346,13 +440,100 @@ export class Agent {
 		await runPromise;
 	}
 
+	/**
+	 * Run the agent to completion and return the final assistant text plus the
+	 * transcript. Provider failures follow the same convention as {@link run}:
+	 * they surface through `stopReason` and `errorMessage` rather than throwing.
+	 */
+	async generate(
+		input: string | Message | Message[],
+		options?: AgentRunOptions,
+	): Promise<AgentGenerateResult>;
+	/** Run with a schema; the final text is parsed and validated into `object`. */
+	async generate<T>(
+		input: string | Message | Message[],
+		options: AgentGenerateOptions<T> & { schema: ZodType<T> },
+	): Promise<AgentStructuredResult<T>>;
+	async generate<T>(
+		input: string | Message | Message[],
+		options: AgentGenerateOptions<T> = {},
+	): Promise<AgentGenerateResult | AgentStructuredResult<T>> {
+		const contextMessages = options.schema
+			? [
+				...(options.contextMessages ?? []),
+				{ role: 'developer' as const, content: structuredOutputInstruction(options.schema) },
+			]
+			: options.contextMessages;
+		const result = await this.collectResult(input, {
+			signal: options.signal,
+			maxTurns: options.maxTurns,
+			contextMessages,
+		});
+		if (!options.schema) return result;
+		return { ...result, object: parseStructuredOutput(result.text, options.schema) };
+	}
+
+	/** Yield only assistant text deltas across the whole tool loop. */
+	async *streamText(
+		input: string | Message | Message[],
+		options?: AgentRunOptions,
+	): AsyncGenerator<string> {
+		for await (const event of this.run(input, options)) {
+			if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
+				yield event.assistantMessageEvent.delta;
+			}
+		}
+	}
+
+	private async collectResult(
+		input: string | Message | Message[],
+		options?: AgentRunOptions,
+	): Promise<AgentGenerateResult> {
+		let finalAssistant: AssistantMessage | undefined;
+		for await (const event of this.run(input, options)) {
+			if (event.type === 'message_end' && event.message.role === 'assistant') {
+				finalAssistant = event.message;
+			}
+		}
+
+		const messages = this.messages;
+		const toolCalls: ToolCall[] = [];
+		const toolResults: ToolResultMessage[] = [];
+		for (const message of messages) {
+			if (message.role === 'assistant') {
+				toolCalls.push(...message.content.filter((content): content is ToolCall => content.type === 'toolCall'));
+			} else if (message.role === 'toolResult') {
+				toolResults.push(message);
+			}
+		}
+
+		const text = finalAssistant
+			? finalAssistant.content
+				.filter((content): content is TextContent => content.type === 'text')
+				.map((content) => content.text)
+				.join('')
+			: '';
+		const result: AgentGenerateResult = {
+			text,
+			messages,
+			toolCalls,
+			toolResults,
+			usage: aggregateUsage(messages),
+			stopReason: finalAssistant?.stopReason ?? 'stop',
+		};
+		const errorMessage = finalAssistant?.errorMessage ?? this.errorMessage;
+		if (errorMessage) result.errorMessage = errorMessage;
+		return result;
+	}
+
 	private async runLoop(emit: EmitFn): Promise<void> {
 		let turns = 0;
 
 		while (!this.abortController?.signal.aborted) {
 			// Check maxTurns limit only if configured
-			if (this.maxTurns !== undefined && turns >= this.maxTurns) {
-				this._errorMessage = `Reached turn limit (${this.maxTurns}). Continue the conversation to keep going.`;
+			const maxTurns = this._runMaxTurns ?? this.maxTurns;
+			if (maxTurns !== undefined && turns >= maxTurns) {
+				this._errorMessage = `Reached turn limit (${maxTurns}). Continue the conversation to keep going.`;
 				break;
 			}
 			if (turns > 0) {
@@ -425,9 +606,8 @@ export class Agent {
 				}
 			}
 
-			const resolvedApiKey = this.getApiKeyFn
-				? await this.getApiKeyFn(this.model.provider)
-				: this.streamOptions?.apiKey;
+			const resolvedApiKey = (this.getApiKeyFn ? await this.getApiKeyFn(this.model.provider) : undefined)
+				?? this.streamOptions?.apiKey;
 			const opts = { ...this.streamOptions, apiKey: resolvedApiKey, signal: this.abortController?.signal };
 
 			let assistantMessage: AssistantMessage;
@@ -1068,7 +1248,7 @@ export class Agent {
 		for (const tool of config.tools ?? []) {
 			tools.set(tool.name, tool);
 		}
-		this.model = config.model;
+		this.model = resolveModel(config.model, { validateProvider: false });
 		this.systemPrompt = config.systemPrompt;
 		this.maxTurns = config.maxTurns;
 		this.toolExecution = config.toolExecution ?? 'parallel';
@@ -1101,8 +1281,13 @@ export class Agent {
 			messages: [...context.messages],
 			tools: [...(context.tools ?? [])],
 			iteration,
-			contextMessages: this._contextMessages?.map((m) => ({ ...m })),
+			contextMessages: this.mergedContextMessages(),
 		};
+	}
+
+	private mergedContextMessages(): readonly ContextMessage[] | undefined {
+		const messages = [...(this._contextMessages ?? []), ...(this._runContextMessages ?? [])];
+		return messages.length > 0 ? messages.map((message) => ({ ...message })) : undefined;
 	}
 
 	private buildContext(messages?: Message[]): Context {
@@ -1115,7 +1300,7 @@ export class Agent {
 			systemPrompt: this.systemPrompt,
 			messages: messages ?? this._messages,
 			tools: toolDefs.length > 0 ? toolDefs : undefined,
-			contextMessages: this._contextMessages?.map((m) => ({ ...m })),
+			contextMessages: this.mergedContextMessages(),
 		};
 	}
 

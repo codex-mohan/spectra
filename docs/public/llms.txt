@@ -23,9 +23,9 @@ For coding agents: use this file to navigate Spectra documentation. Fetch linked
 ## TypeScript SDK
 
 - Overview: Architecture, package structure, data flow ([typescript/overview.md](https://codex-mohan.github.io/spectra/typescript/overview.md))
-- Agent: Agent class, run(), subscribe(), steer(), followUp() ([typescript/agent.md](https://codex-mohan.github.io/spectra/typescript/agent.md))
-- Tools: defineTool(), Zod validation, hooks, execution modes ([typescript/tools.md](https://codex-mohan.github.io/spectra/typescript/tools.md))
-- Providers: Anthropic, OpenAI, custom provider registration ([typescript/providers.md](https://codex-mohan.github.io/spectra/typescript/providers.md))
+- Agent: Agent class, model strings, generate(), streamText(), run(), subscribe(), steer(), followUp() ([typescript/agent.md](https://codex-mohan.github.io/spectra/typescript/agent.md))
+- Tools: defineTool(), Zod validation, plain/structured returns, hooks, execution modes ([typescript/tools.md](https://codex-mohan.github.io/spectra/typescript/tools.md))
+- Providers: canonical openai transports, resolveModel(), environment keys, custom providers ([typescript/providers.md](https://codex-mohan.github.io/spectra/typescript/providers.md))
 - Events: AgentEvent types, generator pattern, subscriber pattern ([typescript/events.md](https://codex-mohan.github.io/spectra/typescript/events.md))
 - Sessions: SessionManager, stores (InMemory, FileSystem, SQLite, Redis) ([typescript/sessions.md](https://codex-mohan.github.io/spectra/typescript/sessions.md))
 - Orchestration: SessionEngine, WorkerPool, RateLimiter, AgentRegistry ([typescript/orchestration.md](https://codex-mohan.github.io/spectra/typescript/orchestration.md))

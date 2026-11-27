@@ -4,9 +4,9 @@
 
 ## Source
 
-- Entry: `packages/agent/src/agent.ts` — `Agent`, `run()` async generator, `runLoop()`, streaming retry, sequential and parallel tool dispatch, audit/provenance emission.
-- Types: `packages/agent/src/types.ts` — `AgentEvent`, `AgentConfig`/`AgentRuntimeConfig`, `AgentTool`, `ToolResult`, hook contexts.
-- Exports: `packages/agent/src/index.ts` — re-exports `Agent`, `defineTool`, `runSubagent`, skill helpers, and the types above.
+- Entry: `packages/agent/src/agent.ts` — `Agent`, `run()` async generator, `generate()`, `streamText()`, `runLoop()`, streaming retry, sequential and parallel tool dispatch, audit/provenance emission.
+- Types: `packages/agent/src/types.ts` — `AgentEvent`, `AgentConfig`/`AgentRuntimeConfig` (`model: Model | string`), `AgentTool`, `ToolResult`, `AgentGenerateResult`, hook contexts.
+- Exports: `packages/agent/src/index.ts` — re-exports `Agent`, `defineTool`, `textResult`, `errorResult`, `runSubagent`, skill helpers, and the types above.
 - Collaborators:
   - `packages/ai/src/registry.ts` — `stream()` resolves the provider for `model.provider`.
   - `packages/ai/src/event-stream.ts` — `EventStream`/`AssistantMessageEventStream` implement the queue-plus-promise `result()` pattern.
@@ -25,7 +25,8 @@
 | --- | --- | --- | --- |
 | `input` | `string \| Message \| Message[]` | yes | Strings become user messages with a timestamp; arrays are normalized element-wise (private `normalizeInput`). |
 | `options.signal` | `AbortSignal` | no | Linked to the internal controller; an already-aborted signal aborts the run immediately. |
-| `config.model` | `Model` | yes | Provider/model identity used for `stream()` and error messages. |
+| `options.maxTurns` / `options.contextMessages` | `number` / `ContextMessage[]` | no | Per-run overrides; `contextMessages` are merged after `config.contextMessages` and dropped when the run ends. |
+| `config.model` | `Model \| string` | yes | Provider/model identity used for `stream()` and error messages. Strings are resolved with `resolveModel()`; provider registration is validated at stream time, not construction. |
 | `config.systemPrompt` | `string` | no | Placed on every built `Context`. |
 | `config.tools` | `AgentTool[]` | no | Replaces the tool map on construction and on `configure()`. |
 | `config.maxTurns` | `number` | no | Turn cap; omitted means unlimited. |
@@ -39,6 +40,9 @@
 ## Outputs
 
 - `run()` yields `AgentEvent` variants: `agent_start`, `message_start`, `message_update`, `message_end`, `turn_start`, `turn_end`, `tool_execution_start`, `tool_execution_update`, `tool_execution_end`, `safety`, `audit`, `agent_end`.
+- `generate()` consumes the same event stream and returns `AgentGenerateResult`: final assistant `text`, full `messages`, aggregated `toolCalls`/`toolResults`, summed `usage`, `stopReason`, and `errorMessage`. Provider failures follow the `run()` convention (no throw). With `options.schema` it returns `AgentStructuredResult` and adds a validated `object`; the JSON instruction is added as request-only developer context for that run.
+- `streamText()` yields only `message_update` text deltas. Both helpers delegate to `run()`, which remains the full-fidelity API.
+- `run()`/`generate()`/`streamText()` take `AgentRunOptions`: `signal`, a per-run `maxTurns` override, and request-only `contextMessages` merged after `config.contextMessages` and cleared when the run ends.
 - `safety` carries `kind` (`repetition` | `output_bloat`), `severity` (`warning` | `interrupt`), a human-readable message, and details.
 - Terminal `agent_end` carries the full `Message[]`; the internal `AgentEventStream` treats it as the completion event (`agent.ts:126-140`).
 - Subscribers registered with `subscribe()` receive the same events; listener exceptions are swallowed so one failing subscriber cannot break the run (`agent.ts:252-262`).
@@ -49,7 +53,7 @@
 
 1. `run()` rejects a second concurrent run, creates an `AbortController`, links `options.signal`, appends user messages, and emits `agent_start` plus `message_start`/`message_end` per input, then `turn_start` (`agent.ts:264-318`).
 2. `runLoop()` is started fire-and-forget; the generator yields events as the internal `AgentEventStream` receives them, then awaits the loop (`agent.ts:321-340`).
-3. Each turn optionally applies `transformContext`, builds a `Context` (system prompt, messages, tool definitions), applies `beforeModelCall`, resolves the API key, then streams (`agent.ts:366-441`).
+3. Each turn optionally applies `transformContext`, builds a `Context` (system prompt, messages, tool definitions), applies `beforeModelCall`, resolves the API key as `getApiKey` → `streamOptions.apiKey` → provider env, then streams (`agent.ts:366-441`).
 4. `doStream()` replaces the last history entry with each partial message, emitting `message_update` for text/thinking/tool-call deltas; `done`/`error` resolves the final `AssistantMessage` (`agent.ts:644-706`).
 5. Text-only responses emit `turn_end`; steering is drained, then follow-ups, and either the loop continues with `turns = 0` or emits `agent_end` (`agent.ts:420-431`).
 6. Responses with tool calls run either `executeToolCallsSequential` or `executeToolCallsParallel`; parallel prepares every call (validation + `beforeToolCall`) sequentially, then runs them via `Promise.all` (`agent.ts:716-727`).

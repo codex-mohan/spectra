@@ -8,23 +8,20 @@ The `Agent` class orchestrates multi-turn conversations with automatic tool disp
 import { Agent } from "@mohanscodex/spectra-agent";
 
 const agent = new Agent({
-  model: {
-    id: "claude-sonnet-4-20250514",
-    name: "Claude Sonnet 4",
-    provider: "anthropic",
-    api: "anthropic-messages",
-  },
+  model: "anthropic/claude-sonnet-4-20250514",
   systemPrompt: "You are a helpful assistant.",
   maxTurns: 10,
   toolExecution: "parallel",
 });
 ```
 
+`model` accepts either a `"provider/model-id"` string or a full `Model` object (`id`, `provider`, optional `name`/`api`). `resolveModel()` from `@mohanscodex/spectra-ai` exposes the same conversion when you need the object yourself.
+
 ### AgentConfig
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `model` | `Model` | required | LLM model configuration |
+| `model` | `Model \| string` | required | `"provider/model-id"` or a `Model` object |
 | `systemPrompt` | `string` | — | System prompt for the agent |
 | `contextMessages` | `ContextMessage[]` | `[]` | Request-only developer context; never persisted in conversation history |
 | `tools` | `AgentTool[]` | `[]` | Registered tools |
@@ -88,12 +85,45 @@ const agent = new Agent({
 Throwing from `beforeModelCall` aborts that request and emits an `audit` event with `eventType: "hook_error"`. The hook cannot alter the stable system prompt or registered tool set; use `configure()` between runs for those changes.
 
 ::: tip
-The `model` object requires four fields: `id` (model identifier), `name` (display name), `provider` (registry key), and `api` (API type within the provider).
+The `model` object accepts `id` (model identifier) and `provider` (registry key, with `openai` resolving to the built-in OpenAI transports); `name` (display name) and `api` (protocol, e.g. `openai-responses`) are optional. Prefer the `"provider/model-id"` string unless you need to override the protocol or base URL.
 :::
 
 ## Running the Agent
 
-### Generator Pattern (Recommended)
+### Non-Streaming
+
+```typescript
+const result = await agent.generate("Tell me a joke");
+console.log(result.text);
+```
+
+`generate()` runs the full loop and returns `{ text, messages, toolCalls, toolResults, usage, stopReason, errorMessage? }`. `text` is the final assistant turn. Provider failures are reported through `stopReason`/`errorMessage`, matching `run()`.
+
+### Text Streaming
+
+```typescript
+for await (const delta of agent.streamText("Tell me a joke")) {
+  process.stdout.write(delta);
+}
+```
+
+`streamText()` yields only assistant text deltas across the whole tool loop. Use `run()` when you need tool, thinking, or audit events.
+
+### Structured Output
+
+```typescript
+import { z } from "zod";
+
+const result = await agent.generate("Extract the city and temperature", {
+  schema: z.object({ city: z.string(), celsius: z.number() }),
+});
+
+result.object; // { city: "Paris", celsius: 21 }
+```
+
+The schema is injected as request-only developer context, so it never becomes conversation history. The final text is parsed as JSON (fenced blocks are accepted) and validated; a mismatch throws with the validation messages. `contextMessages` and `maxTurns` can be passed per call for both `generate()` and `streamText()` without reconfiguring the agent.
+
+### Generator Pattern (Full Events)
 
 ```typescript
 for await (const event of agent.run("Tell me a joke")) {

@@ -20,6 +20,8 @@ export {
 } from './providers/shared.js';
 export { getProviderModels } from './models.js';
 export type { ModelEntry } from './models.js';
+export { resolveModel } from './model-spec.js';
+export type { ModelInput, ModelSpec, ResolveModelOptions } from './model-spec.js';
 export {
 	getModelPricing,
 	getPricingStatus,

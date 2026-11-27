@@ -36,16 +36,22 @@ const weatherTool = defineTool({
   parameters: z.object({
     location: z.string().describe("City name"),
   }),
-  execute: async ({ location }) => ({
-    content: [{ type: "text", text: `The weather in ${location} is sunny.` }],
-  }),
+  execute: async ({ location }) => `The weather in ${location} is sunny.`,
 });
 
 const agent = new Agent({
-  model: { id: "gpt-4o", name: "GPT-4o", provider: "openai-completions", api: "openai" },
+  model: "openai/gpt-4o",
   systemPrompt: "You are a helpful assistant with weather data.",
   tools: [weatherTool],
 });
+
+const result = await agent.generate("What's the weather in Tokyo?");
+console.log(result.text);
+
+// Streaming tokens:
+for await (const delta of agent.streamText("And tomorrow?")) {
+  process.stdout.write(delta);
+}
 
 for await (const event of agent.run("What's the weather in Tokyo?")) {
   switch (event.type) {
@@ -102,7 +108,7 @@ agent.run("Hello")
 
 ```typescript
 interface AgentConfig {
-  model: Model;                         // LLM model to use
+  model: Model | string;                // "provider/model-id" or a Model object
   systemPrompt?: string;                // system prompt
   tools?: AgentTool[];                  // registered tools
   maxTurns?: number;                    // max loop iterations (default: unlimited)
@@ -113,6 +119,24 @@ interface AgentConfig {
   getApiKey?: (provider) => string | undefined | Promise<string | undefined>;
 }
 ```
+
+### `agent.generate(input, options?)`
+
+Runs the loop to completion and returns `{ text, messages, toolCalls, toolResults, usage, stopReason, errorMessage? }`. `text` is the final assistant turn.
+
+Pass `schema` (Zod) to return a validated `object`:
+
+```typescript
+const { object } = await agent.generate("Extract the city", {
+  schema: z.object({ city: z.string() }),
+});
+```
+
+`options` also supports `signal`, a per-run `maxTurns`, and request-only `contextMessages`.
+
+### `agent.streamText(input, options?)`
+
+Returns `AsyncGenerator<string>` of assistant text deltas across the tool loop. Accepts the same run options.
 
 ### `agent.run(input)`
 

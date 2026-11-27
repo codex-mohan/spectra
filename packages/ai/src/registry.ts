@@ -66,12 +66,30 @@ export interface Provider {
 
 const providers = new Map<string, Provider>();
 
+/**
+ * Canonical provider ids that are not registered under their own name.
+ * `openai` selects the Responses transport when `Model.api` asks for it and
+ * Chat Completions otherwise. A directly registered provider always wins.
+ */
+export function resolveProviderId(name: string, api?: string): string | undefined {
+	if (providers.has(name)) return name;
+	if (name !== 'openai') return undefined;
+	const preferred = api === 'openai-responses' ? 'openai-responses' : 'openai-completions';
+	if (providers.has(preferred)) return preferred;
+	return providers.has('openai-completions') ? 'openai-completions' : undefined;
+}
+
+function lookupProvider(name: string, api?: string): Provider | undefined {
+	const id = resolveProviderId(name, api);
+	return id ? providers.get(id) : undefined;
+}
+
 export function registerProvider(provider: Provider): void {
 	providers.set(provider.name, provider);
 }
 
 export function getProvider(name: string): Provider | undefined {
-	return providers.get(name);
+	return lookupProvider(name);
 }
 
 export function listProviders(): string[] {
@@ -79,7 +97,7 @@ export function listProviders(): string[] {
 }
 
 export async function getModels(providerName: string): Promise<ModelInfo[]> {
-	const provider = providers.get(providerName);
+	const provider = lookupProvider(providerName);
 	if (!provider?.listModels) return [];
 	return provider.listModels();
 }
@@ -89,13 +107,13 @@ export async function discoverProviderModels(
 	providerName: string,
 	context: DiscoveryContext,
 ): Promise<DiscoveryOutcome | undefined> {
-	const provider = providers.get(providerName);
+	const provider = lookupProvider(providerName);
 	if (!provider?.discoverModels) return undefined;
 	return provider.discoverModels(context);
 }
 
 export function stream(model: Model, context: Context, options?: StreamOptions): AssistantMessageEventStream {
-	const provider = providers.get(model.provider);
+	const provider = lookupProvider(model.provider, model.api);
 	if (!provider) {
 		throw new Error(`No provider registered for: ${model.provider}. Available: ${listProviders().join(', ')}`);
 	}

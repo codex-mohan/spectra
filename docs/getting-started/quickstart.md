@@ -13,15 +13,12 @@ Build a working AI agent in 5 minutes. This guide walks you through creating an 
 import { Agent } from "@mohanscodex/spectra-agent";
 
 const agent = new Agent({
-  model: {
-    id: "claude-sonnet-4-20250514",
-    name: "Claude Sonnet 4",
-    provider: "anthropic",
-    api: "anthropic-messages",
-  },
+  model: "anthropic/claude-sonnet-4-20250514",
   systemPrompt: "You are a helpful assistant.",
 });
 ```
+
+`model` is a `"provider/model-id"` string; `resolveModel()` from `@mohanscodex/spectra-ai` builds the full object when you need it.
 
 The `Agent` class is the core of Spectra. It handles:
 - Streaming responses from the LLM
@@ -29,25 +26,22 @@ The `Agent` class is the core of Spectra. It handles:
 - Executing tools and feeding results back
 - Emitting events you can subscribe to
 
-## Step 2: Stream the Response
+## Step 2: Run the Agent
 
 ```typescript
-for await (const event of agent.run("What is 2+2?")) {
-  if (event.type === "message_update") {
-    const text = event.message.content
-      .filter((c) => c.type === "text")
-      .map((c) => c.text)
-      .join("");
-    process.stdout.write(text);
-  }
+const result = await agent.generate("What is 2+2?");
+console.log(result.text);
+```
+
+`generate()` runs the loop to completion and returns `{ text, messages, toolCalls, toolResults, usage, stopReason }`. For token-by-token output:
+
+```typescript
+for await (const delta of agent.streamText("What is 2+2?")) {
+  process.stdout.write(delta);
 }
 ```
 
-The `run()` method returns an `AsyncGenerator<AgentEvent>`. Each event is a discriminated union — check `event.type` to handle different event kinds.
-
-::: tip
-Use `process.stdout.write()` (not `console.log()`) for streaming text — it doesn't add newlines between chunks.
-:::
+Both accept `signal`, `maxTurns`, and request-only `contextMessages`. When you need tool/thinking/audit events, iterate `agent.run()` — it yields a discriminated `AgentEvent` union.
 
 ## Step 3: Add a Tool
 
@@ -66,50 +60,31 @@ const calculatorTool = defineTool({
   execute: async ({ expression }) => {
     // In production, use a proper math parser — this is simplified
     const result = eval(expression);
-    return {
-      content: [{ type: "text", text: `${expression} = ${result}` }],
-    };
+    return `${expression} = ${result}`;
   },
 });
 ```
 
 Key points:
 - **Zod schema** — arguments are automatically validated and typed
-- **`execute`** — receives typed args, returns a `ToolResult`
+- **`execute`** — receives typed args; returns a `ToolResult`, a string, or an object
 - **`description`** — the LLM uses this to decide when to call the tool
 
 ## Step 4: Attach the Tool and Run
 
 ```typescript
 const agent = new Agent({
-  model: {
-    id: "claude-sonnet-4-20250514",
-    name: "Claude",
-    provider: "anthropic",
-    api: "anthropic-messages",
-  },
+  model: "anthropic/claude-sonnet-4-20250514",
   systemPrompt: "You are a helpful assistant. Use the calculator tool for math.",
   tools: [calculatorTool],
 });
 
-for await (const event of agent.run("What is 17 * 23?")) {
-  switch (event.type) {
-    case "message_update":
-      const text = event.message.content
-        .filter((c) => c.type === "text")
-        .map((c) => c.text)
-        .join("");
-      process.stdout.write(text);
-      break;
-    case "tool_execution_start":
-      console.log(`\n[Tool] Calling ${event.toolName}...`);
-      break;
-    case "tool_execution_end":
-      console.log(`\n[Result] ${event.isError ? "error" : "success"}`);
-      break;
-  }
-}
+const result = await agent.generate("What is 17 * 23?");
+console.log(result.text);
+console.log(`${result.toolCalls.length} tool call(s), ${result.usage.totalTokens} tokens`);
 ```
+
+Use `agent.run()` instead when a UI needs `tool_execution_start` / `tool_execution_end` events.
 
 ## What Just Happened?
 
@@ -125,7 +100,7 @@ Here's the agent loop in action:
 7. Agent streams the answer back to you
 ```
 
-All of this happens automatically. You just consume events from the stream.
+All of this happens automatically. `generate()` returns the final text and the full transcript; `run()` exposes the same steps as events.
 
 ## Full Working Example
 
@@ -141,40 +116,18 @@ const calculatorTool = defineTool({
   }),
   execute: async ({ expression }) => {
     const result = eval(expression);
-    return {
-      content: [{ type: "text", text: `${expression} = ${result}` }],
-    };
+    return `${expression} = ${result}`;
   },
 });
 
 const agent = new Agent({
-  model: {
-    id: "claude-sonnet-4-20250514",
-    name: "Claude Sonnet 4",
-    provider: "anthropic",
-    api: "anthropic-messages",
-  },
+  model: "anthropic/claude-sonnet-4-20250514",
   systemPrompt: "You are a helpful assistant. Use the calculator tool for math.",
   tools: [calculatorTool],
 });
 
-for await (const event of agent.run("What is 17 * 23?")) {
-  switch (event.type) {
-    case "message_update":
-      const text = event.message.content
-        .filter((c) => c.type === "text")
-        .map((c) => c.text)
-        .join("");
-      process.stdout.write(text);
-      break;
-    case "tool_execution_start":
-      console.log(`\n[Tool] Calling ${event.toolName}...`);
-      break;
-    case "tool_execution_end":
-      console.log(`\n[Result] ${event.isError ? "error" : "success"}`);
-      break;
-  }
-}
+const result = await agent.generate("What is 17 * 23?");
+console.log(result.text);
 ```
 
 Save this as `agent.ts` and run:

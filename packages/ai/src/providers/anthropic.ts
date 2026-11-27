@@ -23,6 +23,7 @@ import { getProviderModels } from '../models.js';
 import { AssistantMessageEventStream } from '../event-stream.js';
 import { calculateUsageCost } from '../pricing.js';
 import { normalizeProviderError, sanitizeSurrogates } from './shared.js';
+import { getProviderEnvApiKey } from './env-keys.js';
 
 type ContentBlockParam = TextBlockParam | ImageBlockParam | ToolUseBlockParam | ToolResultBlockParam | { type: 'document'; source: { type: 'base64'; media_type: 'application/pdf'; data: string } };
 type StreamBlock = (ThinkingContent | TextContent | ToolCall) & { index?: number; partialJson?: string };
@@ -33,13 +34,6 @@ const THINKING_BUDGETS: Record<string, number> = {
 	high: 16000,
 	max: 31999,
 };
-
-function getEnvApiKey(provider: string): string | undefined {
-	const keys: Record<string, string | undefined> = {
-		anthropic: process.env.ANTHROPIC_API_KEY ?? process.env.ANTHROPIC_KEY,
-	};
-	return keys[provider];
-}
 
 /** Extract base64 data from a data:mime;base64,... URL. Falls back to empty string. */
 function extractBase64FromDataUrl(url: string): string {
@@ -317,7 +311,7 @@ export function createAnthropicProvider() {
 			const stream = new AssistantMessageEventStream();
 
 			const run = async () => {
-				const apiKey = options?.apiKey ?? getEnvApiKey(model.provider);
+				const apiKey = options?.apiKey ?? getProviderEnvApiKey(model.provider);
 
 				if (!apiKey) {
 					const errorMsg: AssistantMessage = {

@@ -10,8 +10,11 @@ import type {
 	Context,
 	ContextMessage,
 	StreamOptions,
+	StopReason,
 	Tool,
+	Usage,
 } from '@mohanscodex/spectra-ai';
+import type { ZodType } from 'zod';
 export type { Context, ContextMessage } from '@mohanscodex/spectra-ai';
 export interface AgentTool<TDetails = unknown> {
 	name: string;
@@ -130,7 +133,7 @@ export interface RetryDecision {
 
 
 export interface AgentRuntimeConfig {
-	model: Model;
+	model: Model | string;
 	systemPrompt?: string;
 	tools?: readonly AgentTool[];
 	maxTurns?: number;
@@ -172,7 +175,7 @@ export interface SafetyConfig {
 
 export interface AgentConfig {
 	sessionId?: string;
-	model: Model;
+	model: Model | string;
 	systemPrompt?: string;
 	tools?: readonly AgentTool[];
 	maxTurns?: number;
@@ -191,4 +194,36 @@ export interface AgentConfig {
 	provenance?: boolean | ProvenanceConfig;
 	contextMessages?: readonly ContextMessage[];
 	safety?: SafetyConfig;
+}
+
+/** Collected result of one non-streaming agent run. */
+export interface AgentGenerateResult {
+	/** Text of the final assistant turn. */
+	text: string;
+	/** Full transcript after the run. */
+	messages: Message[];
+	toolCalls: ToolCall[];
+	toolResults: ToolResultMessage[];
+	usage: Usage;
+	stopReason: StopReason;
+	errorMessage?: string;
+}
+
+/** Per-run overrides. They apply to one call and are not persisted on the agent. */
+export interface AgentRunOptions {
+	signal?: AbortSignal;
+	/** Turn cap for this run; overrides the constructor value. */
+	maxTurns?: number;
+	/** Request-only developer context appended after `config.contextMessages`. */
+	contextMessages?: readonly ContextMessage[];
+}
+
+export interface AgentGenerateOptions<T = unknown> extends AgentRunOptions {
+	/** Validate the final text as JSON matching this schema and return it as `object`. */
+	schema?: ZodType<T>;
+}
+
+export interface AgentStructuredResult<T> extends AgentGenerateResult {
+	/** Parsed and validated `schema` value. */
+	object: T;
 }

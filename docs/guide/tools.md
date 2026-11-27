@@ -19,10 +19,12 @@ const weatherTool = defineTool({
     // args is fully typed as z.infer<T>
     onUpdate?.({ content: [{ type: "text", text: "Fetching..." }] });
     const result = await fetchWeather(args.location, args.unit);
-    return { content: [{ type: "text", text: result }] };
+    return result;
   },
 });
 ```
+
+`execute` may also return a plain string or an object. Strings become text content; objects are JSON-serialized as the model-visible text and mirrored into `details` for your UI. `textResult()` and `errorResult()` are exported helpers for the explicit `ToolResult` shape.
 
 ## Tool Execution Modes
 
