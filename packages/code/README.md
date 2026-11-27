@@ -6,6 +6,7 @@ Spectra Code is a terminal-native OpenTUI coding agent with CLI utilities, MCP t
 
 ## Features
 
+- **First-run onboarding** — Versioned setup wizard for provider connection, model selection, approval mode, and Unicode/Nerd symbol choice; re-run with `/onboarding` or `spectra onboarding`.
 - **Full-screen TUI** — Chat with agents, switch models/providers, manage sessions, view costs, inspect usage, and control permissions.
 - **Agent modes and subagents** — `build`, `plan`, and `debug` modes with tailored tool access; `explore` is available as a fast read-only sub-agent, and task delegation can run in foreground or background sessions.
 - **File attachments** — Use `@` fuzzy file autocomplete to attach local files with MIME detection, path metadata, visual badges, and provider serialization.

@@ -24,10 +24,31 @@ async function main() {
 	cli.command(
 		'$0',
 		false,
+		(y) =>
+			y.option('onboarding', {
+				describe: 'Run first-time setup when no usable configuration exists',
+				type: 'boolean',
+				default: true,
+			}),
+		async (argv) => {
+			// Lazy: non-interactive CLI commands must not initialize OpenTUI.
+			const { launchTui } = await import('./tui/index.js');
+			await launchTui({ onboarding: argv.onboarding !== false });
+		},
+	);
+
+	cli.command(
+		'onboarding',
+		'Run the setup wizard',
 		() => {},
 		async () => {
+			if (!process.stdin.isTTY || !process.stdout.isTTY) {
+				console.error('spectra onboarding requires an interactive terminal.');
+				process.exit(1);
+			}
+			// Lazy: non-interactive CLI commands must not initialize OpenTUI.
 			const { launchTui } = await import('./tui/index.js');
-			await launchTui({});
+			await launchTui({ forceOnboarding: true });
 		},
 	);
 

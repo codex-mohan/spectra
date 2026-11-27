@@ -52,3 +52,4 @@ Rules:
 | Hot reload | [hot-reload.md](hot-reload.md) | `packages/code/src/runtime/` | 8 | documented |
 
 Status values: `pending` (feature exists, page not written), `planned` (feature does not exist yet), `documented`.
+| Onboarding | [onboarding.md](onboarding.md) | `packages/code/src/services/onboarding.ts`, `packages/code/src/tui/ui/onboarding-dialog.tsx` | 9.5 | documented |

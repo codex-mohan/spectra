@@ -19,7 +19,7 @@ Global checks for every phase: `bun run lint`, `bun run test`, `bun run build`, 
 
 Reference work informs **behavior**, never architecture. Every phase preserves:
 
-- **Independent native SDKs** — TypeScript and Rust share design shapes, not code, bindings, or runtime.
+- **Independent native SDKs** — TypeScript and Rust share design shapes, not code, bindings, or runtime. **SDK purity, app pragmatism:** the SDKs (`packages/ai`, `packages/agent`, `crates/*`) contain no bindings or FFI; the app layer (`packages/code`) may use native FFI or bundled native binaries where justified.
 - **Construction kit** — primitives over policy. Capabilities live in the app layer or plugins, not baked into the SDKs.
 - **TypeScript core** — `EventStream`/`AsyncIterable` events, provider registry, `defineTool` + Zod, class-based `Agent`, hooks. Do not replace them with another harness's runtime model.
 - **Rust core** — zero unsafe, rustls, `thiserror` + `miette`, builder patterns.
@@ -43,10 +43,13 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | 5 | Settings registry, tabbed UI, config CLI | L | done | 1 |
 | 6 | Browser automation | L | done | 5 |
 | 7 | Plugin system | XL | done (MVP) | 4, 5 |
-| 8 | Adaptive agent profiles (recursive refinement) | XL | in progress | 5, 7 |
-| 9 | Trust, distribution, and evidence | XL | planned | 8 |
+| 8 | Adaptive agent profiles (recursive refinement) | XL | blocked | 5, 7 |
+| 9.5 | First-run onboarding and setup | M | in progress | 5 |
+| 9 | Trust, distribution, and evidence | XL | planned | — |
 
 Parallel lanes after Phase 1: {2, 3, 4, 5} are independent. Phase 6 needs 5 (permission/settings surface). Phase 7 needs 4 (job lifecycle) and 5 (settings contributions).
+
+**Reorder (2026-11-20):** Phase 9 executes before Phase 8 by user decision. Phase 8 is blocked (not abandoned) and resumes after Phase 9. Phase 9.5 (onboarding) runs before Phase 9. Sandboxed execution is deferred out of Phase 9 to `TODO.md`; no remaining Phase 9 chunk depends on it.
 
 ---
 
@@ -633,6 +636,8 @@ Carried from the earlier plan: classification (retryable vs permanent), replay-s
 
 ## Phase 8 — Adaptive agent profiles (recursive refinement)
 
+**Blocked (2026-11-20):** deprioritized by user decision — Phase 9 (trust, distribution, evidence) executes first. This phase resumes after Phase 9 lands.
+
 **Goal:** an agent improves its own runtime profile from execution evidence, without changing model weights and without relying on ground-truth labels. The mechanism is inspired by the Harness² paper (arXiv 2610.14224, Apache-2.0 reference code), but the vocabulary, file layout, prompts, and runtime are Spectra's own. No file names, stage prompts, or orchestrator code are copied.
 
 ### Spectra vocabulary (adaptation, not translation)
@@ -692,17 +697,53 @@ Carried from the earlier plan: classification (retryable vs permanent), replay-s
 
 ---
 
+## Phase 9.5 — First-run onboarding and setup (in progress)
+
+**Goal:** a fresh install reaches a working provider/model without reading docs, and `/onboarding` can revisit setup later.
+
+**Reference:** oh-my-pi setup wizard (`main.ts` version gate, `packages/tui/src/setup/*` scenes) for behavior only; Hermes' contextual CLI hints are complementary, not the setup mechanism.
+
+**Current implementation**
+
+- TUI step sequence: Welcome → Provider (existing connect dialog) → Model (existing switcher) → Approvals → Terminal symbols → Done.
+- Trigger: `onboarding.version` gate in global config; auto-run only on interactive TTY with no usable model/credential/env key; existing configured users are stamped silently; stale versions run steps again.
+- Entry points: `/onboarding` (alias `/setup`), `spectra onboarding` (forces the TUI wizard), `--no-onboarding`, `SPECTRA_SKIP_ONBOARDING`.
+- Persistence: `onboarding.version/completedAt`, `tools.approvalMode`, `ui.glyphs` in global config; credentials stay in `auth.json`.
+- Glyph handling: preview-based Unicode/Nerd choice; env overrides (`SPECTRA_NERD_FONT`, `NO_NERD_FONT`) win over config; new installs default to Unicode, legacy users keep the previous default.
+- Environment shortcut: a detected provider key skips the key-entry step and selects a model from that provider.
+
+**Remaining work**
+
+1. Extract `ProviderDialog` into a shared `provider-connect-flow` so the wizard owns one continuous frame instead of chaining existing dialogs.
+2. Add component-level tests for the welcome/approvals/symbols/done interactions and their escape/back semantics.
+3. Add the onboarding feature page (`docs/features/onboarding.md`) and index row.
+4. Verify a fresh-profile manual run on Windows and a non-TTY launch.
+
+**Verification**
+
+- Unit: gate matrix, version stamping, config persistence, environment detection, glyph precedence.
+- `bun run lint`, `bun run test`, `bun run build` in `packages/code`; `bun run docs:build`.
+- Manual: fresh `SPECTRA_HOME` → wizard; relaunch → no wizard; `/onboarding` pre-filled; `spectra onboarding` forces; `--no-onboarding` skips; non-TTY prints guidance.
+
+**Acceptance**
+
+- No Nerd Font is required for a correct first-run render.
+- No credentials are written to config; no key is echoed.
+- Completion is stamped only after Done/Skip; crashes re-run setup.
+- Every entry point behaves per the trigger matrix.
+
+---
+
 ## Phase 9 — Trust, distribution, and evidence (planned)
 
-**Goal:** close the gaps that decide daily use, after profiles land.
+**Goal:** close the gaps that decide daily use. Promoted ahead of Phase 8 by user decision (2026-11-20).
 
-- Sandboxed execution (Linux/macOS first, Windows follow-up) and `write` as the default approval mode.
 - Standalone per-platform binaries; signed/notarized release path.
 - Terminal-Bench baseline plus a reproducible report.
-- Gemini/Vertex provider; bundled `ripgrep`.
+- Gemini/Vertex provider; bundled **Branchcut** replaces the host-`rg` dependency in the `glob` and `grep` tools (`C:\Users\wwwmo\Development\Competitions\branchcut` — user-owned zero-dependency Rust filesystem query engine, MIT; ~6x faster than `fast-glob` on the recorded Windows workload, 236 KB binary). Path queries are covered today; the content-search slice is gated on Branchcut's file-content milestone (its ROADMAP: literal text + line numbers first, regex evaluated after).
 - Hashline regression corpus; LSP `$/progress` readiness gating.
 
-**Reference:** `openai/codex` (sandbox), `google-gemini/gemini-cli` (provider), `laude-institute/terminal-bench` (evidence), `@vscode/ripgrep` (packaging), `oh-my-pi` (LSP readiness, hashline tests). Apache-2.0/MIT reuse requires headers, `THIRD-PARTY-NOTICES.md`, and README credit.
+**Reference:** `google-gemini/gemini-cli` (provider), `laude-institute/terminal-bench` (evidence), `@vscode/ripgrep` (per-platform binary packaging pattern only), `Branchcut` (bundled search engine; MIT, same author), `oh-my-pi` (LSP readiness, hashline tests). Apache-2.0/MIT reuse requires headers, `THIRD-PARTY-NOTICES.md`, and README credit.
 
 **Non-goals:** leaderboard marketing before a reproducible harness exists.
 
@@ -715,10 +756,9 @@ Carried from the earlier plan: classification (retryable vs permanent), replay-s
 | Session branching, fork trees, worktree isolation | Deferred by decision. `session-store.fork` stays a whole-session copy; no worktrees. |
 | Rewind picker / message-level rewind | Depends on branching; not planned. Snapshot revert remains the file-state mechanism. |
 | DAP/debugger | Not requested; LSP client is the prerequisite. |
-| Model catalog phases 2–5 | `TODO.md` §15. |
-| Multimodal input | `TODO.md` §12. |
-| Auth gateway / subscription proxying | `TODO.md` §11. |
-| TTSR mid-turn rules | `TODO.md` §13; depends on plugin pipelines. |
+| Model catalog phases 2–5 | `TODO.md` §11. |
+| Auth gateway / subscription proxying | `TODO.md` §8. |
+| TTSR mid-turn rules | `TODO.md` §9; depends on plugin pipelines. |
 | Browser relay / Tern / cmux | Phase 6b, consent UI required. |
 
 ## Cross-phase risks

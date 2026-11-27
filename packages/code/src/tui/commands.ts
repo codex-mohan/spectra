@@ -258,6 +258,7 @@ export function buildCmdItems(opts: {
 	selectedAgent: string;
 	agentCatalog: AgentCatalog;
 	onSecurityReset?: () => void;
+	startOnboarding: () => void;
 }): CmdItem[] {
 	const {
 		renderer,
@@ -287,6 +288,7 @@ export function buildCmdItems(opts: {
 		selectedAgent,
 		agentCatalog,
 		onSecurityReset,
+		startOnboarding,
 	} = opts;
 
 	const commitTodoState = (action: string, state: TodoState) => {
@@ -675,6 +677,18 @@ export function buildCmdItems(opts: {
 				} catch (err) {
 					showToast(`Compaction failed: ${err instanceof Error ? err.message : String(err)}`, 'error');
 				}
+			},
+		},
+		// Setup
+		{
+			id: 'onboarding',
+			label: 'Run Setup',
+			desc: 'Connect a provider and choose defaults',
+			cat: 'Config',
+			slashName: 'onboarding',
+			slashAliases: ['setup'],
+			action: () => {
+				startOnboarding();
 			},
 		},
 		// Provider

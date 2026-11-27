@@ -12,6 +12,7 @@ export type {
 } from './registry.js';
 export { initProviders } from './providers/register-builtins.js';
 export { normalizeProviderError } from './providers/shared.js';
+export { getProviderEnvApiKey } from './providers/env-keys.js';
 export {
 	imageDataUrl,
 	toolResultImages,

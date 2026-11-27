@@ -114,6 +114,17 @@ export interface ToolsConfig {
 	approval?: Record<string, ApprovalPolicyConfig>;
 }
 
+export interface UiConfig {
+	/** Terminal glyph set chosen during onboarding. */
+	glyphs?: 'unicode' | 'nerd';
+}
+
+export interface OnboardingConfig {
+	/** Completed onboarding version; absent means never completed. */
+	version?: number;
+	completedAt?: string;
+}
+
 export interface SpectraConfig {
 	model?: string;
 	smallModel?: string;
@@ -122,6 +133,8 @@ export interface SpectraConfig {
 	agent?: string;
 	theme?: 'dark' | 'light';
 	settingsLayout?: 'auto' | 'sidebar' | 'tabs';
+	ui?: UiConfig;
+	onboarding?: OnboardingConfig;
 	mcp?: McpConfig[];
 	plugins?: PluginConfig[];
 	permission?: PermissionConfig;

@@ -9,13 +9,7 @@ Automatic context management that summarizes old conversation history when appro
 - [ ] Async pruning pass: mark old tool outputs as compacted, protect recent 40K, never prune `skill` tool outputs
 - [ ] Auto-continue after compaction ("Continue if you have next steps...")
 
-## 2. Agent loop safety guards
-
-Delivered in Phase 4.5 (`PHASES.md`): streaming repetition detection, output-bloat warnings, artifact-backed truncation, configurable identical-call thresholds with an optional ask mode, and `safety` events in the TUI/ACP.
-
-Rejected: turn-based no-progress stops and convergence enforcement. Read-only exploration is not a failure signal.
-
-## 3. Command system: slash invocation, templates, and plugin commands
+## 2. Command system: slash invocation, templates, and plugin commands
 
 Spectra needs one command pipeline with multiple command sources. `/` is only the invocation surface in the TUI; it must not imply that every command is hardcoded in `commands.ts` or that templates/plugins are separate execution paths.
 
@@ -79,7 +73,7 @@ type CommandEffect =
 - [ ] Ensure slash submit, palette submit, and plugin-triggered submit all call the same command executor
 - [ ] Keep prompt autocomplete menus separate from centered modal/select dialogs; they can share list-window utilities but not command dispatch state
 
-## 4. Plugin system
+## 3. Plugin system
 
 Detailed architecture, lifecycle invariants, integration boundaries, migration phases, tests, and acceptance criteria: [Plugin System Architecture and Implementation Plan](docs/plans/plugin-system-plan.md).
 
@@ -94,7 +88,7 @@ Detailed architecture, lifecycle invariants, integration boundaries, migration p
 - [ ] Remove each legacy manual registry, wrapper, callback, or direct optional-feature import after its subsystem migrates
 - [ ] Implement equivalent Rust lifecycle semantics natively after the TypeScript contracts stabilize; no bindings, FFI, or shared runtime
 
-## 5. Observability middleware
+## 4. Observability middleware
 
 Per-request metrics, cost tracking, and runtime health visibility at the HTTP proxy/transport layer.
 
@@ -102,7 +96,7 @@ Per-request metrics, cost tracking, and runtime health visibility at the HTTP pr
 - [ ] Rate limit headers parsing: extract `X-RateLimit-*` headers from provider responses, surface to UI
 - [ ] Expose metrics through agent event stream so TUI can render `/cost`, `/tokens`, `/stats` commands
 
-## 6. Session handling overhaul
+## 5. Session handling overhaul
 
 Spectra's session system now uses SQLite-backed sessions and messages, but normalization, pagination, branching, search, metadata, and archival still need production-grade designs.
 
@@ -130,7 +124,7 @@ Spectra's session system now uses SQLite-backed sessions and messages, but norma
 - [ ] Sort by updated/created
 - [ ] Show token count and cost per session
 
-## 7. Skills system
+## 6. Skills system
 
 Learned, reusable skill files that provide specialized workflows and context for specific tasks. Skills are markdown-based instruction files with YAML frontmatter, following the Claude Code format (compatible with OwlCoda and OpenCode).
 
@@ -277,86 +271,7 @@ skill-name/
 *Meta / Using Skills (1):*
 - `using-skills` — mandatory workflows for how to find, read, and use skills
 
-## 8. Template command renderer and prompt effects
-
-Template commands are file-backed prompt programs. They are not a separate slash-command system; they are one command source inside the unified command registry. The same renderer must also be callable from built-in commands and plugin commands, because a custom slash command may need to inject a prompt, spawn a subagent, run a permission-gated script, or combine those effects.
-
-**Exact approach:**
-1. `/` parsing only identifies command name and raw args.
-2. Command resolution selects a `CommandDefinition` from the shared registry.
-3. If the command is template-backed, its `execute(ctx)` calls `renderTemplate(template, ctx)`.
-4. The renderer returns a `RenderedTemplate` plus requested execution metadata.
-5. The command returns `submit_prompt` or `spawn_subagent` effects.
-6. The central effect runner submits that payload through the same path as manual user input.
-
-**Template source locations:**
-1. Project Spectra commands: `.spectra/commands/**/*.md`
-2. OpenCode compatibility commands: `.opencode/commands/**/*.md`
-3. User/global Spectra commands: config dir `commands/**/*.md`
-4. Config-defined commands: `commands` object in `spectra.json`
-5. Bundled templates: `packages/code/src/commands/templates/**/*.md`
-
-**Template command file format:**
-```markdown
----
-description: Review uncommitted changes
-agent: review
-model: anthropic/claude-sonnet-4-20250514
-subtask: true
-mode: read-only
-capabilities:
-  shell: false
-  files: read
-arguments:
-  - name: scope
-    description: Files, branch, or review focus
----
-Review the current changes.
-
-User scope:
-$ARGUMENTS
-```
-
-**Renderer responsibilities:**
-- [ ] Parse YAML frontmatter and markdown body with diagnostics that include source path and line number
-- [ ] Support `$ARGUMENTS`, `$1`, `$2`, `$3`, and last-positional-rest substitution
-- [ ] Append raw args to the end of the prompt only when the template declares no placeholders
-- [ ] Resolve `@file` references through the same attachment/path-safety pipeline as prompt input
-- [ ] Support typed context providers such as `{{git.status}}`, `{{git.diff}}`, `{{session.summary}}`, and `{{selection.text}}`
-- [ ] Context providers must be explicit, permission-aware, cached per render, and visible in diagnostics
-- [ ] Return `RenderedTemplate` with prompt text, attachments, metadata, sourceInfo, requested model/agent/subtask mode, and provenance
-- [ ] Never mutate session state from the renderer; only command/effect execution may persist messages or open UI
-
-**Script and shell policy:**
-- [ ] Do not implement OpenCode-style inline shell expansion (`` !`cmd` ``) until permission prompts, audit output, and cancellation are wired
-- [ ] Template commands may request context providers; providers can internally use safe services or permission-gated tools
-- [ ] Plugin commands that need scripts must return a `run_script` effect; the central effect runner asks permissions and records output
-- [ ] Script output intended for the model must become a visible message/content block or template context block, not hidden ambient state
-
-**Built-in templates to create:**
-- [ ] `commit.md` — inspect status/diff/log, detect secrets, stage only intended files, draft matching commit message, and commit with safety rules
-- [ ] `review.md` — determine review target, collect relevant diff/context, inspect correctness/security/performance, and report actionable findings
-- [ ] `explain.md` — explain selected code or current error with file/context references
-- [ ] `test.md` — plan and run focused verification for the current change
-
-## 9. Command-spawned subagents
-
-Commands may start child sessions when the command's result is better isolated from the main conversation. `/review` should default to a read-only subagent; `/commit` can run inline or in a full-access subagent depending on user intent and permissions.
-
-**Design:**
-- [ ] `spawn_subagent` effect accepts rendered prompt, agent id, model override, permission profile, parent session id, and source command metadata
-- [ ] Child session inherits deny rules, external path restrictions, model/provider defaults, attachments, and relevant session context from parent
-- [ ] Child session title format: `"${command description} (@${agent} subagent)"`
-- [ ] Parent session records a visible message linking to child session id and result summary
-- [ ] Read-only mode disables write/edit/shell mutating tools even if the parent has them enabled
-- [ ] Full-access mode still requires normal permission gates and cannot bypass user approvals
-
-**Commands that need this:**
-- [ ] `/review` — render review template, spawn read-only review subagent, return findings to parent
-- [ ] `/commit` — render commit template; run inline for direct user command or spawn full-access subagent when requested
-- [ ] Plugin commands — may request subagents through the same `spawn_subagent` effect, never through private session APIs
-
-## 10. Commit and review command protocols
+## 7. Commit and review command protocols
 
 Commit/review behavior belongs in template-backed commands, not hardcoded into the shell tool. The shell tool may expose wall time, timeout, exit code, and safety hints, but command policy should live in templates plus command effects so users and plugins can override it.
 
@@ -376,7 +291,7 @@ Commit/review behavior belongs in template-backed commands, not hardcoded into t
 - [ ] Return findings with file/line references and severity
 - [ ] Avoid style-only noise unless it hides a real maintainability risk
 
-## 11. Coding plan provider integrations
+## 8. Coding plan provider integrations
 
 Support bundled access to popular AI coding subscription plans — giving users affordable, multi-model access without managing individual provider API keys. These plans are OpenAI/Anthropic-compatible and work with any agent that speaks those protocols.
 
@@ -405,52 +320,7 @@ Support bundled access to popular AI coding subscription plans — giving users 
 - [ ] Model capability registry: map each plan's models to their context windows, strengths, and benchmarks
 - [ ] Integration with existing provider system: plans register as providers in `packages/ai` registry
 
-## 12. Multimodal input support
-
-Enable users to attach files (images, audio, video, text, PDFs, etc.) directly in the prompt input and send them as multimodal content to LLMs. Refer to OpenCode's implementation for the UX baseline — their prompt component uses extmarks (virtual text placeholders) and a MIME-typed badge system.
-
-**Badge display in prompt input:**
-- Each attached file renders as an inline badge/pill in the prompt textarea using extmarks
-- Badge format: `[Icon Label] filename` — two-segment pill with a colored icon segment + muted filename
-- Icon/label per media type with distinct colors:
-
-| Media Type | MIME Group | Badge Label | Icon | Color |
-|------------|-----------|-------------|------|-------|
-| Text files | `text/*` | `TXT` | `T` (document icon) | `theme.secondary` |
-| Images | `image/*` | `IMG` | camera/image icon | `theme.accent` |
-| PDFs | `application/pdf` | `PDF` | document icon | `theme.primary` |
-| Audio | `audio/*` | `AUD` | speaker/sound icon | `theme.warning` |
-| Video | `video/*` | `VID` | film/video icon | `theme.error` |
-| Directories | `application/x-directory` | `DIR` | folder icon | `theme.secondary` |
-| Other | fallback | MIME shortname | file icon | `theme.secondary` |
-
-**Supported MIME types:**
-- Images: `image/png`, `image/jpeg`, `image/gif`, `image/webp`
-- Audio: `audio/mpeg`, `audio/wav`, `audio/ogg`, `audio/flac`, `audio/aac`
-- Video: `video/mp4`, `video/webm`, `video/quicktime`
-- Documents: `application/pdf`, `text/plain`, `text/markdown`, `text/csv`, `text/html`, `text/css`, `text/javascript`, `application/json`, `application/xml`
-- Directories: `application/x-directory`
-
-**Provider-level multimodal message construction:**
-- [ ] Anthropic Messages API: `{ type: "image", source: { type: "base64", media_type, data } }` for images; `{ type: "document", source: { type: "base64", media_type, data } }` for PDFs; audio via `{ type: "input_audio", input_audio: { data, format } }`
-- [ ] OpenAI Chat Completions: `{ type: "image_url", image_url: { url: dataUrl } }` for images; `{ type: "input_audio", input_audio: { data, format } }` for audio (supported models only)
-- [ ] OpenAI Responses API: `{ type: "input_image", image_url }` for images; `{ type: "input_audio", audio: { data, format } }` for audio
-- [ ] Gemini: `{ inlineData: { mimeType, data } }` — supports all media types natively
-- [ ] Capabilities per provider: track which providers support which media types, gracefully degrade (e.g., skip audio/video for providers that don't handle it, show a warning badge)
-
-**Remaining implementation:**
-- [ ] Attachment preview: optional thumbnail for images, duration/size metadata for audio/video in badge tooltip
-
-**OpenCode reference files:**
-- `packages/tui/src/component/prompt/index.tsx` — extmark creation, paste handling, submission
-- `packages/tui/src/component/prompt/autocomplete.tsx` — `@` file search, `createFilePart()`
-- `packages/tui/src/component/prompt/local-attachment.ts` — MIME detection by extension
-- `packages/tui/src/routes/session/index.tsx:1353-1435` — `MIME_BADGE` map + badge rendering
-- `packages/tui/src/theme/index.ts:600-621` — extmark style definitions
-- `packages/llm/src/schema/messages.ts` — `MediaPart` schema
-- `packages/llm/src/protocols/shared.ts` — `IMAGE_MIMES`, `validateMedia()`
-
-## 13. Oh My Pi reference adoption
+## 9. Oh My Pi reference adoption
 
 > Scheduled subsets live in `PHASES.md`: code intelligence → Phase 3, background jobs/tasks/IRC → Phase 4, browser automation → Phase 6, input/exit contract → Phase 1. Items below remain backlog until a phase is started; then move the detail there.
 
@@ -550,17 +420,17 @@ Rules today are static: they load into the system prompt once and are never chec
 - `packages/coding-agent/src/cli/usage-cli.ts` — usage CLI, redaction, status bars, history rendering
 - `packages/coding-agent/src/config/service-tier.ts` — per-family service-tier settings
 
-## 14. Future deferred
+## 10. Future deferred
 
 The following are deferred until the core system is stable and functional:
 
 - [ ] **Session branching** — deep-copy sessions like git branches, list branches, switch between them. High complexity, low urgency.
 
-## 15. Model catalog and cost accuracy (planned)
+## 11. Model catalog and cost accuracy (planned)
 
 Reference implementation studied in full: `C:\Users\wwwmo\reference-projects\oh-my-pi` (catalog generation, discovery protocols, model registry, credentials, pricing). This section is self-contained so another session can execute it without re-doing the research.
 
-**Status:** Phase 0 and Phase 1 shipped. Phases 2–8 planned.
+**Status:** Phases 0 and 1 shipped (cost correctness, row shape, discovery contract; cache cost breakdown landed in the session stats dialog). Credential-scoped discovery and deterministic catalog regeneration have since landed. Phases 2–8 remain.
 
 ### Why
 
@@ -569,20 +439,6 @@ Three user-visible failures drove this plan:
 1. Codex showed stale models because the pinned client version was never sent to `/codex/models` (fixed) and because `packages/ai` serves stale `dist/`.
 2. The model list depends entirely on a regenerated bundle plus an on-demand fetch with silent fallback — wrong or missing rows are invisible.
 3. The status-bar cost is inaccurate: cache tokens are never priced, pricing is provider-blind, and cost is recomputed in the UI instead of stored.
-
-### Current state (file:line evidence)
-
-| Area | Today | File |
-|---|---|---|
-| Bundled catalog | `{id,name,contextWindow}` only | `packages/ai/src/models.ts`, `packages/ai/scripts/generate-models.ts` |
-| Provider contract | `discoverModels` returns `{models}` or throws | `packages/ai/src/registry.ts:9-29` |
-| Runtime cache | scope key + `authoritative`, no TTL, writes on failure | `packages/code/src/services/model-catalog.ts:424-506` |
-| Resolution | on demand, silent fallback to bundle | `packages/code/src/services/model-service.ts:96-125` |
-| Context window | bundled-only lookup | `packages/code/src/tui/utils/model-config.ts:68-84` |
-| Pricing | global id-keyed table, last provider wins, fuzzy prefix match | `packages/ai/src/pricing.ts:25-94` |
-| Cost display | recomputed in UI from `input/output` only | `packages/code/src/tui/hooks/use-chat-submit.ts:578`, `packages/code/src/tui/utils/session-messages.ts:42-54`, `packages/code/src/tui/app.tsx:232-239` |
-| Subagent cost | sums `usage.cost`, never set → always 0 | `packages/agent/src/subagent.ts:97-107` |
-| Package resolution | `packages/ai` exports `dist/`; stale builds are invisible | `packages/ai/package.json` |
 
 ### Target architecture
 
@@ -595,35 +451,6 @@ Three user-visible failures drove this plan:
 ### Phases
 
 **Release convention:** changesets are deferred to Phase 5. Phases and incidental fixes ship code only until then; do not add per-phase changesets.
-
-#### Phase 0 — Cost correctness (shipped)
-
-- [x] Extend `Model` with `cost?: ModelCost` (`maxTokens` already existed). Bundled rows stay lean: the runtime provider-scoped table supplies cards until Phase 1 adds cost to generated rows.
-- [x] `pricing.ts`: provider-scoped lookup (`provider\0model`, `openai-codex`→`openai` and `opencode-zen`→`opencode` aliases), hardcoded table last, fuzzy `startsWith` matching removed.
-- [x] `calculateUsageCost(model, usage)` prices input/output/cacheRead/cacheWrite; OpenAI `inputUncached` split; `longContext.inputThreshold` promotion (service-tier multiplier deferred).
-- [x] `Usage.inputUncached` added; OpenAI completions/responses set `prompt_tokens − cached_tokens`, Anthropic leaves it undefined because `input` already excludes cache.
-- [x] Every provider sets `usage.cost` at finalization, on both success and error paths.
-- [x] UI reads the stored cost: `use-chat-submit` and `session-messages` no longer reprice; session reload is stable.
-- [x] Status bar shows `Free` only for `pricingStatus === 'free'`; unknown renders nothing; `session-stats-dialog` matches.
-- [ ] Cache cost breakdown in `session-stats-dialog` (needs per-component sums plumbed).
-- [x] `usage-store` records `cacheReadTokens`/`cacheWriteTokens` and includes them in token totals and windows.
-
-**Phase 0 notes:** legacy messages without `usage.cost` aggregate as `$0` (no retroactive repricing); bundled rows still lack cost until Phase 1; the pricing table loads once per process and is not refreshed.
-
-**Acceptance:** Anthropic cache-heavy fixture priced correctly; OpenAI cached tokens billed at cache rate; session reload keeps identical cost; subagent cost non-zero; unknown model shows `—`.
-
-#### Phase 1 — Row shape + discovery contract (shipped)
-
-- [x] Row: `ModelInfo` gained `api`, `baseUrl`, `maxTokens`, `reasoning`, and `cost`; modalities stay on the existing `supportedInputs` field so there is no second modality convention.
-- [x] `discoverModels` returns `DiscoveryOutcome = DiscoveryResult | DiscoveryFailure`: `{ models, fetchedAt }` for a roster (empty included) or `{ models: [], error: { message, status? } }` for a failure. Providers never throw.
-- [x] `isDiscoveryFailure` / `isDiscoveryAuthRejection` guards exported.
-- [x] Shared normalizer (`packages/ai/src/discovery/shared.ts`): envelope extraction (`data|models|result|items`), context precedence (`max_model_len` → `context_length` → limits sum → fallback), output-cap clamp, modality and tool detection.
-- [x] In-tree providers migrated (`openai-completions`, `openrouter`, `openai-codex-responses`, `register-builtins` wrappers); the duplicate `wrapOpenAIProviderWithLiveModels` was deleted.
-- [x] `resolveModelCatalog` keeps bundled rows on failure and never pins authority for an empty successful roster.
-
-**Phase 1 notes:** non-chat kind routing was not needed by any in-tree provider and is deferred to Phase 4; a separate `input` field was not added beside `supportedInputs`.
-
-**Acceptance:** tri-state tests, envelope variants, no throw on 404.
 
 #### Phase 2 — Runtime model registry
 
@@ -743,7 +570,10 @@ Phase 2: promote `model-catalog.ts` into a registry with refresh strategies (`of
 - `f13dd1e` `code(fix)` dual-loopback OAuth callback, abort frees port 1455, exchange retry, pixel callback page
 
 
-## 16. Known issues (deferred)
+## Deferred — sandboxed execution
 
-- [ ] Streaming markdown tail renders raw syntax (`###`, `**`) for up to one frame. OpenTUI's `streaming` mode keeps the last block provisional; evaluate `streaming={false}` per update vs `internalBlockMode: "top-level"` with a real stream.
-- [ ] Documentation site overhaul: the VitePress site is visually weak, uses emoji-heavy defaults, and does not index the coding app (`packages/code`) at all. Needs a designed theme, real navigation, and a `spectra-code` section.
+Removed from Phase 9 by user decision (2026-11-22). Keep as a future security phase, not active work.
+
+- OS-level sandbox for tool execution (Linux/macOS first, Windows follow-up), with `write` remaining the default approval mode.
+- Reference behavior: `openai/codex` sandbox boundaries; no bindings or shared runtime in the SDKs.
+- Prerequisite: the existing permission/path-safety/SSRF layer stays the only policy owner; sandboxing must wrap it, not bypass it.

@@ -60,6 +60,9 @@ import { PermissionDialog } from './ui/permission-dialog.js';
 import { PLACEHOLDERS } from './app-constants.js';
 import { getBuiltinCatalog, loadAgentCatalog, type AgentCatalog } from '../agents/index.js';
 import { resolveAgentAccentColor } from './utils/agent-color.js';
+import { OnboardingApprovalsDialog, OnboardingDoneDialog, OnboardingSymbolsDialog, OnboardingWelcomeDialog } from './ui/onboarding-dialog.js';
+import { detectEnvProvider, markOnboardingComplete, setApprovalModeConfig, setGlyphModeConfig } from '../services/onboarding.js';
+import { setGlyphMode } from './utils/nerd-font.js';
 
 import { loadSavedConfig, saveModelConfig, fmtCtx, lookupContextWindow } from './utils/model-config.js';
 import { sdkMessagesToChatMessages, sumTurnTokens } from './utils/session-messages.js';
@@ -105,7 +108,7 @@ function orderPaletteCommands(entries: readonly ResolvedCommand[]): ResolvedComm
 	return [...remaining.slice(0, insertAt), ...templates, ...remaining.slice(insertAt)];
 }
 
-export function App({ renderer }: { renderer: CliRenderer }) {
+export function App({ renderer, autoOnboarding = false }: { renderer: CliRenderer; autoOnboarding?: boolean }) {
 	const { width: termWidth, height: termHeight } = useStableTerminalDimensions();
 
 	// --- State ---
@@ -128,6 +131,8 @@ export function App({ renderer }: { renderer: CliRenderer }) {
 
 	const [submitKey, setSubmitKey] = useState(0);
 	const [dialogStep, setDialogStep] = useState<any>(null);
+	const [onboardingActive, setOnboardingActive] = useState(false);
+	const autoOnboardingRef = useRef(false);
 	const [pluginRevision, setPluginRevision] = useState(0);
 	const [askRequest, setAskRequest] = useState<AskToolInput | null>(null);
 	const [updateVersion, setUpdateVersion] = useState<string | null>(null);
@@ -144,6 +149,13 @@ export function App({ renderer }: { renderer: CliRenderer }) {
 	const [slashSelected, setSlashSelected] = useState(0);
 	const [slashArgSelected, setSlashArgSelected] = useState(0);
 	const [promptPosition, setPromptPosition] = useState({ top: 0, left: 0, width: 0 });
+
+	useEffect(() => {
+		if (!autoOnboarding || autoOnboardingRef.current) return;
+		autoOnboardingRef.current = true;
+		setOnboardingActive(true);
+		setDialogStep({ type: 'onboarding-welcome' });
+	}, [autoOnboarding]);
 
 	// Child session view-switching state (Phase 1)
 	const [viewingChildSession, setViewingChildSession] = useState<string | null>(null);
@@ -387,6 +399,9 @@ export function App({ renderer }: { renderer: CliRenderer }) {
 	// --- Derived ---
 	const provider = selectedProvider;
 	const hasModel = selectedModel !== null && selectedProvider !== null;
+	const onboardingEnvProvider = useMemo(() => detectEnvProvider(), []);
+	const onboardingApprovalMode = loadConfig().tools?.approvalMode ?? 'write';
+	const onboardingGlyphs = loadConfig().ui?.glyphs ?? 'unicode';
 	const agentAccentColor = resolveAgentAccentColor(agentCatalog.definitions[selectedAgent]?.color);
 	const mcpCount = useMemo(() => listConnectedServers().length, [dialogStep]);
 	const customProviderCount = Object.keys(customProviders).length;
@@ -552,6 +567,30 @@ export function App({ renderer }: { renderer: CliRenderer }) {
 		showToast(nextEffort === 'none' ? 'Thinking: off' : `Thinking: ${nextEffort}`, 'info');
 	}, [provider, thinkingEffort]);
 
+	const startOnboarding = useCallback(() => {
+		if (isLoading) {
+			showToast('Finish the current turn before running setup', 'warn');
+			return;
+		}
+		setOnboardingActive(true);
+		setDialogStep({ type: 'onboarding-welcome' });
+	}, [isLoading]);
+
+	const finishOnboarding = useCallback(() => {
+		markOnboardingComplete();
+		setOnboardingActive(false);
+		setDialogStep(null);
+		setHomeKey((key) => key + 1);
+		showToast('Setup complete', 'success');
+	}, [setHomeKey]);
+
+	const skipOnboarding = useCallback(() => {
+		markOnboardingComplete();
+		setOnboardingActive(false);
+		setDialogStep(null);
+		showToast('Setup skipped · run /onboarding anytime', 'info');
+	}, []);
+
 	const cmdItems = useMemo(
 		() =>
 			buildCmdItems({
@@ -577,6 +616,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
 				setHomeKey,
 				setNavKey,
 				setDialogStep,
+				startOnboarding,
 				onAgentSelected: (agent) => {
 					setSelectedAgent(agent);
 				},
@@ -616,6 +656,7 @@ export function App({ renderer }: { renderer: CliRenderer }) {
 			setHomeKey,
 			setNavKey,
 			setDialogStep,
+			startOnboarding,
 			securityRef,
 			runtimeRevision,
 		],
@@ -1250,11 +1291,78 @@ export function App({ renderer }: { renderer: CliRenderer }) {
 						setSelectedModel(modelId);
 						setSelectedProvider(providerId);
 						setSavedConfig({ model: modelId, provider: providerId });
-						setDialogStep(null);
 						saveModelConfig(modelId, providerId);
 						showToast(`Model set`, 'success');
+						if (onboardingActive) setDialogStep({ type: 'onboarding-approvals' });
+						else setDialogStep(null);
 					}}
-					onClose={() => setDialogStep(null)}
+					onClose={() => {
+						if (onboardingActive) setDialogStep({ type: 'onboarding-welcome' });
+						else setDialogStep(null);
+					}}
+				/>
+			)}
+			{dialogStep?.type === 'onboarding-welcome' && (
+				<OnboardingWelcomeDialog
+					envProvider={onboardingEnvProvider}
+					savedModel={savedConfig.model || selectedModel}
+					onConnect={() => setDialogStep({ type: 'provider' })}
+					onUseEnv={(providerId) => {
+						setSelectedProvider(providerId);
+						setDialogStep({ type: 'switch-model' });
+					}}
+					onKeepCurrent={() => setDialogStep({ type: 'onboarding-approvals' })}
+					onSkip={skipOnboarding}
+					registerHandler={(fn) => {
+						dialogKeyHandler.current = fn;
+					}}
+					termWidth={termWidth}
+					termHeight={termHeight}
+				/>
+			)}
+			{dialogStep?.type === 'onboarding-approvals' && (
+				<OnboardingApprovalsDialog
+					current={onboardingApprovalMode}
+					onSave={(mode) => {
+						setApprovalModeConfig(mode);
+						setDialogStep({ type: 'onboarding-symbols' });
+					}}
+					onBack={() => setDialogStep({ type: 'onboarding-welcome' })}
+					registerHandler={(fn) => {
+						dialogKeyHandler.current = fn;
+					}}
+					termWidth={termWidth}
+					termHeight={termHeight}
+				/>
+			)}
+			{dialogStep?.type === 'onboarding-symbols' && (
+				<OnboardingSymbolsDialog
+					current={onboardingGlyphs}
+					onSave={(mode) => {
+						setGlyphModeConfig(mode);
+						setGlyphMode(mode);
+						setDialogStep({ type: 'onboarding-done' });
+					}}
+					onBack={() => setDialogStep({ type: 'onboarding-approvals' })}
+					registerHandler={(fn) => {
+						dialogKeyHandler.current = fn;
+					}}
+					termWidth={termWidth}
+					termHeight={termHeight}
+				/>
+			)}
+			{dialogStep?.type === 'onboarding-done' && (
+				<OnboardingDoneDialog
+					provider={selectedProvider || provider || ''}
+					model={selectedModel || savedConfig.model || ''}
+					approvals={onboardingApprovalMode}
+					glyphs={onboardingGlyphs}
+					onFinish={finishOnboarding}
+					registerHandler={(fn) => {
+						dialogKeyHandler.current = fn;
+					}}
+					termWidth={termWidth}
+					termHeight={termHeight}
 				/>
 			)}
 			{dialogStep?.type === 'session-list' && (
@@ -1331,11 +1439,15 @@ export function App({ renderer }: { renderer: CliRenderer }) {
 						setSelectedModel(modelId);
 						setSelectedProvider(providerId);
 						setSavedConfig({ model: modelId, provider: providerId });
-						setDialogStep(null);
 						saveModelConfig(modelId, providerId);
 						showToast(`Switched model`, 'info');
+						if (onboardingActive) setDialogStep({ type: 'onboarding-approvals' });
+						else setDialogStep(null);
 					}}
-					onClose={() => setDialogStep(null)}
+					onClose={() => {
+						if (onboardingActive) setDialogStep({ type: 'onboarding-welcome' });
+						else setDialogStep(null);
+					}}
 					registerHandler={(fn) => {
 						dialogKeyHandler.current = fn;
 					}}

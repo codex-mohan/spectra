@@ -56,7 +56,7 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 		const builtinIds = listProviders();
 		const collected: ModelEntry[] = [];
 
-		const connectedBuiltins = builtinIds.filter((id) => isProviderConnected(resolveMetaKey(id), customProviders));
+		const connectedBuiltins = builtinIds.filter((id) => isProviderConnected(resolveMetaKey(id), customProviders) || id === providerId);
 		const connectedCustoms = Object.entries(customProviders).filter(([id]) => isProviderConnected(id, customProviders));
 
 		const promises = connectedBuiltins.map((id) =>
