@@ -13,7 +13,7 @@ function isToolResult<TDetails>(value: ToolReturn<TDetails>): value is ToolResul
 
 function normalizeToolResult<TDetails>(
 	value: ToolReturn<TDetails>,
-	output: { toolName: string; schema?: z.ZodType; validation: 'strict' | 'warn' },
+	output: { toolName: string; schema?: z.ZodType<TDetails>; validation: 'strict' | 'warn' },
 ): ToolResult<TDetails> {
 	if (typeof value === 'string') return textResult<TDetails>(value);
 	if (isToolResult(value)) return value;
@@ -34,15 +34,39 @@ function normalizeToolResult<TDetails>(
 	};
 }
 
+function applyModelOutput<TDetails>(
+	result: ToolResult<TDetails>,
+	mapper: ToolModelOutputMapper<TDetails> | undefined,
+	context: { toolCallId: string; args: Record<string, unknown> },
+): ToolResult<TDetails> {
+	if (!mapper) return result;
+	const mapped = mapper({ ...context, result });
+	if (typeof mapped === 'string') {
+		return { ...result, content: textResult(mapped).content };
+	}
+	if (isToolResult(mapped)) {
+		return { ...result, content: mapped.content, ...(mapped.isError !== undefined ? { isError: mapped.isError } : {}) };
+	}
+	return { ...result, content: textResult(JSON.stringify(mapped) ?? String(mapped)).content };
+}
+
+export type ToolModelOutputMapper<TDetails> = (context: {
+	toolCallId: string;
+	args: Record<string, unknown>;
+	result: ToolResult<TDetails>;
+}) => ToolReturn<unknown>;
+
 export function defineTool<T extends z.ZodType, TDetails = unknown>(schema: {
 	name: string;
 	label?: string;
 	description: string;
 	parameters: T;
 	/** Validate a structured object return before it reaches the model. */
-	outputSchema?: z.ZodType;
+	outputSchema?: z.ZodType<TDetails>;
 	/** `strict` (default) returns an error result on mismatch; `warn` keeps the real result. */
 	outputValidation?: 'strict' | 'warn';
+	/** Map the app-facing result to the content the model receives. */
+	toModelOutput?: ToolModelOutputMapper<TDetails>;
 	promptGuidelines?: string[];
 	execute: (
 		args: z.infer<T>,
@@ -84,11 +108,12 @@ export function defineTool<T extends z.ZodType, TDetails = unknown>(schema: {
 				onUpdate,
 				...(context?.sessionId ? { sessionId: context.sessionId } : {}),
 			});
-			return normalizeToolResult(result, {
+			const normalized = normalizeToolResult(result, {
 				toolName: schema.name,
 				schema: schema.outputSchema,
 				validation: schema.outputValidation ?? 'strict',
 			});
+			return applyModelOutput(normalized, schema.toModelOutput, { toolCallId, args });
 		},
 	};
 }

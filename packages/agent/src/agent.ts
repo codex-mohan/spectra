@@ -212,7 +212,16 @@ function extractJsonText(text: string): string {
 	return candidate;
 }
 
-function parseStructuredOutput<T>(text: string, schema: ZodType<T>): T {
+function nativeResponseFormat(model: Model, schema: ZodType): StreamOptions['responseFormat'] | undefined {
+	if (!['openai', 'openai-completions', 'openai-responses'].includes(model.provider)) return undefined;
+	return {
+		type: 'json_schema',
+		name: 'response',
+		schema: zodToJsonSchema(schema, { target: 'openApi3' }) as Record<string, unknown>,
+	};
+}
+
+export function parseStructuredOutput<T>(text: string, schema: ZodType<T>): T {
 	const candidate = extractJsonText(text);
 	let value: unknown;
 	try {
@@ -263,6 +272,7 @@ export class Agent {
 	private outputWarnBytes?: number;
 	private _runMaxTurns?: number;
 	private _runContextMessages?: readonly ContextMessage[];
+	private _runStreamOptions?: StreamOptions;
 
 	constructor(config: AgentConfig) {
 		this.model = resolveModel(config.model, { validateProvider: false });
@@ -361,6 +371,7 @@ export class Agent {
 		this._errorMessage = undefined;
 		this._runMaxTurns = undefined;
 		this._runContextMessages = undefined;
+		this._runStreamOptions = undefined;
 		this.steeringQueue.clear();
 		this.followUpQueue.clear();
 	}
@@ -402,6 +413,7 @@ export class Agent {
 		this._errorMessage = undefined;
 		this._runMaxTurns = options?.maxTurns;
 		this._runContextMessages = options?.contextMessages;
+		this._runStreamOptions = options?.streamOptions;
 
 		for (const msg of userMessages) {
 			this._messages.push(msg);
@@ -429,6 +441,7 @@ export class Agent {
 				this.abortController = null;
 				this._runMaxTurns = undefined;
 				this._runContextMessages = undefined;
+				this._runStreamOptions = undefined;
 			});
 
 		// Yield events to consumer as they arrive during streaming
@@ -458,19 +471,41 @@ export class Agent {
 		input: string | Message | Message[],
 		options: AgentGenerateOptions<T> = {},
 	): Promise<AgentGenerateResult | AgentStructuredResult<T>> {
-		const contextMessages = options.schema
-			? [
+		if (!options.schema) {
+			return this.collectResult(input, options);
+		}
+		const schema = options.schema;
+		const instruction = structuredOutputInstruction(schema);
+		const responseFormat = nativeResponseFormat(this.model, schema);
+		const attempts = Math.max(0, options.schemaRetries ?? 1);
+		let lastError: Error | undefined;
+		for (let attempt = 0; attempt <= attempts; attempt++) {
+			const contextMessages = [
 				...(options.contextMessages ?? []),
-				{ role: 'developer' as const, content: structuredOutputInstruction(options.schema) },
-			]
-			: options.contextMessages;
-		const result = await this.collectResult(input, {
-			signal: options.signal,
-			maxTurns: options.maxTurns,
-			contextMessages,
-		});
-		if (!options.schema) return result;
-		return { ...result, object: parseStructuredOutput(result.text, options.schema) };
+				{ role: 'developer' as const, content: instruction },
+				...(lastError
+					? [{ role: 'developer' as const, content: `The previous response failed validation: ${lastError.message}\nReturn ONLY the corrected JSON value.` }]
+					: []),
+			];
+			const result = await this.collectResult(
+				lastError ? 'Return the corrected JSON only.' : input,
+				{
+					signal: options.signal,
+					maxTurns: options.maxTurns,
+					contextMessages,
+					streamOptions: responseFormat
+						? { ...options.streamOptions, responseFormat }
+						: options.streamOptions,
+				},
+			);
+			if (result.errorMessage) throw new Error(result.errorMessage);
+			try {
+				return { ...result, object: parseStructuredOutput(result.text, schema) };
+			} catch (err) {
+				lastError = err instanceof Error ? err : new Error(String(err));
+			}
+		}
+		throw lastError ?? new Error('Structured output failed');
 	}
 
 	/** Yield only assistant text deltas across the whole tool loop. */
@@ -608,7 +643,7 @@ export class Agent {
 
 			const resolvedApiKey = (this.getApiKeyFn ? await this.getApiKeyFn(this.model.provider) : undefined)
 				?? this.streamOptions?.apiKey;
-			const opts = { ...this.streamOptions, apiKey: resolvedApiKey, signal: this.abortController?.signal };
+			const opts = { ...this.streamOptions, ...this._runStreamOptions, apiKey: resolvedApiKey, signal: this.abortController?.signal };
 
 			let assistantMessage: AssistantMessage;
 			try {

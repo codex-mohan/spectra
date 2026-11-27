@@ -575,6 +575,45 @@ describe('SessionEngine streaming with persistence', () => {
 		expect(messageEntries.map((entry) => entry.type === 'message' ? entry.message.role : null)).toEqual(['user', 'assistant']);
 	});
 
+	it('uses defaultModel for new sessions and rejects when none is configured', async () => {
+		const sessionManager = new SessionManager(new InMemorySessionStore());
+		const engine = new SessionEngine({ sessionManager, defaultModel: 'test/m1' });
+
+		engine.start();
+		const result = await engine.run('user-default', 'hello');
+		const loaded = await sessionManager.load(result.sessionId);
+		expect(loaded?.model).toMatchObject({ id: 'm1', provider: 'test' });
+		await engine.stop(false);
+
+		const bareManager = new SessionManager(new InMemorySessionStore());
+		const bareEngine = new SessionEngine({ sessionManager: bareManager });
+		bareEngine.start();
+		await expect(bareEngine.run('user-bare', 'hello')).rejects.toThrow(/A model is required/);
+		await bareEngine.stop(false);
+	});
+
+	it('returns generate-shaped results and streams text', async () => {
+		const sessionManager = new SessionManager(new InMemorySessionStore());
+		const engine = new SessionEngine({ sessionManager, defaultModel: 'test/m1' });
+
+		engine.start();
+		const result = await engine.run('user-shape', 'hello');
+
+		expect(result.text).toBe('Test response');
+		expect(result.finalMessage).toBe('Test response');
+		expect(result.usage.totalTokens).toBe(15);
+		expect(result.tokenUsage.totalTokens).toBe(15);
+		expect(result.stopReason).toBe('stop');
+		expect(result.toolCalls).toEqual([]);
+		expect(result.toolResults).toEqual([]);
+
+		let streamed = '';
+		for await (const delta of engine.streamText('user-shape', 'again')) streamed += delta;
+		expect(streamed).toBe('Test response');
+
+		await engine.stop(false);
+	});
+
 	it('should create new session when no sessionId given', async () => {
 		const store = new InMemorySessionStore();
 		const sessionManager = new SessionManager(store);

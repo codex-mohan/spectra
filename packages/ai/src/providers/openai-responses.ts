@@ -172,6 +172,18 @@ export function createOpenAIResponsesProvider(config: OpenAIResponsesProviderCon
 						params.include = ['reasoning.encrypted_content'];
 					}
 
+					if (options?.responseFormat) {
+						const format = options.responseFormat.type === 'json_schema'
+							? {
+								type: 'json_schema' as const,
+								name: options.responseFormat.name,
+								schema: options.responseFormat.schema,
+								...(options.responseFormat.strict !== undefined ? { strict: options.responseFormat.strict } : {}),
+							}
+							: { type: 'json_object' as const };
+						params.text = { ...params.text, format } as typeof params.text;
+					}
+
 					if (context.tools) {
 						params.tools = context.tools.map((tool) => ({
 							type: 'function' as const,

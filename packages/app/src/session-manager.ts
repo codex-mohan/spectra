@@ -13,6 +13,7 @@ import type {
 	SessionContext,
 } from './types.js';
 import type { Message, Model } from '@mohanscodex/spectra-ai';
+import { resolveModel } from '@mohanscodex/spectra-ai';
 
 function generateId(): string {
 	return uuidv4();
@@ -83,7 +84,7 @@ export class SessionManager {
 	async create(config: SessionConfig, userId?: string, tenantId?: string): Promise<Session> {
 		const session: Session = {
 			id: generateId(),
-			model: config.model,
+			model: resolveModel(config.model, { validateProvider: false }),
 			entries: [],
 			config,
 			metadata: {

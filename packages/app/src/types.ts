@@ -1,5 +1,5 @@
-import type { AgentConfig, AgentTool, AgentEvent, ProvenanceConfig } from '@mohanscodex/spectra-agent';
-import type { Model, Message, Usage, StreamOptions } from '@mohanscodex/spectra-ai';
+import type { AgentConfig, AgentTool, AgentEvent, ProvenanceConfig, StructuredSchema } from '@mohanscodex/spectra-agent';
+import type { Model, Message, Usage, StreamOptions, ToolCall, ToolResultMessage, StopReason } from '@mohanscodex/spectra-ai';
 
 export interface SessionEntryBase {
 	id: string;
@@ -137,7 +137,7 @@ export interface RateLimitResult {
 }
 
 export interface DelegateOptions {
-	parentModel?: Model;
+	parentModel?: AgentConfig['model'];
 	parentSessionId?: string;
 	signal?: AbortSignal;
 	onEvent?: (event: AgentEvent) => void;
@@ -247,17 +247,43 @@ export interface SessionEngineConfig {
 	tenantResolver?: TenantResolver;
 	circuitBreaker?: CircuitBreaker;
 	engineId?: string;
+	/** Model used when a run creates a new session without `options.model`. */
+	defaultModel?: AgentConfig['model'];
+	/** System prompt used when a run creates a new session without `options.systemPrompt`. */
+	defaultSystemPrompt?: string;
 	defaultStreamOptions?: StreamOptions;
 	maxConcurrentSessions?: number;
 	sessionTimeoutMs?: number;
 	provenance?: boolean | ProvenanceConfig;
 }
 
-export interface SessionEngineResult {
+export interface SessionRunOptions<T = unknown> {
+	tenantId?: string;
+	streamOptions?: StreamOptions;
+	tools?: AgentConfig['tools'];
+	model?: AgentConfig['model'];
+	/** System prompt for a new session; existing sessions keep their stored prompt. */
+	systemPrompt?: string;
+	/** Parse the final text as JSON matching this schema into `object`. */
+	schema?: StructuredSchema<T>;
+}
+
+export interface SessionEngineResult<T = unknown> {
 	sessionId: string;
 	events: AgentEvent[];
+	/** Final assistant text. */
 	finalMessage: string;
+	/** Alias of `finalMessage` for parity with `AgentGenerateResult`. */
+	text: string;
 	tokenUsage: Usage;
+	/** Aggregate usage; same object shape as `tokenUsage`. */
+	usage: Usage;
+	toolCalls: ToolCall[];
+	toolResults: ToolResultMessage[];
+	stopReason: StopReason;
+	errorMessage?: string;
+	/** Present when `schema` was supplied. */
+	object?: T;
 }
 
 export interface HealthStatus {

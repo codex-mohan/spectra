@@ -33,6 +33,7 @@
 | `options.apiKey` | `string` | no | Highest-priority credential; falls back to the transport's env lookup. |
 | `options.headers` | `Record<string,string>` | no | Merged over model headers where the transport supports it. |
 | `options.signal` | `AbortSignal` | no | Forwarded to the SDK request. |
+| `options.responseFormat` | `{ type: 'json_object' } \| { type: 'json_schema'; … }` | no | Native JSON constraint for OpenAI-family transports; ignored elsewhere. |
 | `options.maxTokens` / `temperature` / `thinkingEffort` | scalars | no | Transport-specific; Anthropic maps `low/medium/high/max` to thinking budgets. |
 | `DiscoveryContext` | `{ apiKey?, headers?, baseUrl? }` | no | Input to `discoverModels()`. |
 

@@ -161,6 +161,19 @@ export function createOpenAICompletionsProvider() {
 						(params as any).enable_thinking = true;
 					}
 
+					if (options?.responseFormat) {
+						params.response_format = options.responseFormat.type === 'json_schema'
+							? {
+								type: 'json_schema',
+								json_schema: {
+									name: options.responseFormat.name,
+									schema: options.responseFormat.schema,
+									...(options.responseFormat.strict !== undefined ? { strict: options.responseFormat.strict } : {}),
+								},
+							}
+							: { type: 'json_object' };
+					}
+
 					if (context.tools) {
 						params.tools = context.tools.map((tool) => ({
 							type: 'function' as const,

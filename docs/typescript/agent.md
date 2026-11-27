@@ -121,7 +121,7 @@ const result = await agent.generate("Extract the city and temperature", {
 result.object; // { city: "Paris", celsius: 21 }
 ```
 
-The schema is injected as request-only developer context, so it never becomes conversation history. The final text is parsed as JSON (fenced blocks are accepted) and validated; a mismatch throws with the validation messages. `contextMessages` and `maxTurns` can be passed per call for both `generate()` and `streamText()` without reconfiguring the agent.
+The schema is injected as request-only developer context, so it never becomes conversation history. OpenAI providers also receive a native JSON-schema response format; other transports rely on the instruction. The final text is parsed as JSON (fenced blocks are accepted) and validated. One repair attempt is made by default when validation fails (`schemaRetries` overrides it), and the last failure is thrown with the validation messages. `contextMessages`, `maxTurns`, and `streamOptions` can be passed per call for both `generate()` and `streamText()` without reconfiguring the agent.
 
 ### Generator Pattern (Full Events)
 

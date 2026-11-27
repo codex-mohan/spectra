@@ -1,4 +1,4 @@
-export { Agent } from './agent.js';
+export { Agent, parseStructuredOutput } from './agent.js';
 export { defineTool, textResult, errorResult } from './define-tool.js';
 export type { ToolReturn } from './define-tool.js';
 export { runSubagent } from './subagent.js';
@@ -39,6 +39,7 @@ export type {
 	AgentGenerateOptions,
 	AgentRunOptions,
 	AgentStructuredResult,
+	StructuredSchema,
 	RetryContext,
 	RetryDecision,
 	ProvenanceConfig,

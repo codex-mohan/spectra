@@ -18,7 +18,7 @@ const sessions = new SessionManager(store);
 
 const session = await sessions.create(
   {
-    model: { id: "gpt-4o", name: "GPT-4o", provider: "openai", api: "openai-completions" },
+    model: "openai/gpt-4o",
     systemPrompt: "You are a helpful assistant.",
   },
   "user-abc123", // optional user ID
@@ -35,13 +35,13 @@ Each session tracks `turnCount`, `tokenUsage`, timestamps, and user identity.
 
 ```typescript
 // Add messages and save progress
-session.messages.push({ role: "user", content: "Hello!", timestamp: Date.now() });
+sessions.appendMessage(session, { role: "user", content: "Hello!", timestamp: Date.now() });
 session.metadata.turnCount += 1;
 await sessions.save(session);
 
 // Load later
 const loaded = await sessions.load(session.id);
-console.log(loaded?.messages.length); // 1
+console.log(loaded?.entries.length); // 1
 ```
 
 ## Forking Sessions
@@ -49,8 +49,8 @@ console.log(loaded?.messages.length); // 1
 Branch a session at any point — useful for A/B testing, rollback, or exploration:
 
 ```typescript
-const forked = await sessions.fork(session.id, 2);
-// forked.messages is a copy of session.messages up to index 2
+const forked = await sessions.fork(session.id, session.entries[0]?.id);
+// forked.entries is a copy of the source branch up to the given entry
 // forked.metadata.parentSessionId === session.id
 ```
 

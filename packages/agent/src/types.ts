@@ -16,6 +16,9 @@ import type {
 } from '@mohanscodex/spectra-ai';
 import type { ZodType } from 'zod';
 export type { Context, ContextMessage } from '@mohanscodex/spectra-ai';
+
+/** Schema accepted by structured generation. */
+export type StructuredSchema<T = unknown> = ZodType<T>;
 export interface AgentTool<TDetails = unknown> {
 	name: string;
 	label?: string;
@@ -216,11 +219,15 @@ export interface AgentRunOptions {
 	maxTurns?: number;
 	/** Request-only developer context appended after `config.contextMessages`. */
 	contextMessages?: readonly ContextMessage[];
+	/** Stream options merged over `config.streamOptions` for this run only. */
+	streamOptions?: StreamOptions;
 }
 
 export interface AgentGenerateOptions<T = unknown> extends AgentRunOptions {
 	/** Validate the final text as JSON matching this schema and return it as `object`. */
 	schema?: ZodType<T>;
+	/** Repair attempts after invalid JSON or a schema miss. Default 1. */
+	schemaRetries?: number;
 }
 
 export interface AgentStructuredResult<T> extends AgentGenerateResult {

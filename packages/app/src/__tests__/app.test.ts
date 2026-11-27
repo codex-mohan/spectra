@@ -37,6 +37,16 @@ function cleanupTempDir(dir: string): void {
 }
 
 describe('SessionManager Core', () => {
+	it('resolves a provider/model string when creating a session', async () => {
+		const store = new InMemorySessionStore();
+		const manager = new SessionManager(store);
+
+		const session = await manager.create({ model: 'openai/gpt-4o' });
+
+		expect(session.model).toMatchObject({ id: 'gpt-4o', provider: 'openai' });
+		expect(session.model.name.length).toBeGreaterThan(0);
+	});
+
 	it('should create a session with metadata', async () => {
 		const store = new InMemorySessionStore();
 		const manager = new SessionManager(store);

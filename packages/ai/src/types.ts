@@ -186,6 +186,10 @@ export interface StreamOptions {
 	temperature?: number;
 	/** Thinking/reasoning effort level. Provider-dependent; common values: none, low, medium, high, max. */
 	thinkingEffort?: string;
+	/** Ask a supporting provider to constrain output to JSON. Providers without support ignore it. */
+	responseFormat?:
+		| { type: 'json_object' }
+		| { type: 'json_schema'; name: string; schema: Record<string, unknown>; strict?: boolean };
 }
 
 export interface ModelCost {

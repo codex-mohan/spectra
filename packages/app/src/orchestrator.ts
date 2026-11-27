@@ -1,11 +1,10 @@
 import { runSubagent } from '@mohanscodex/spectra-agent';
-import type { AgentTool } from '@mohanscodex/spectra-agent';
-import type { Model } from '@mohanscodex/spectra-ai';
+import type { AgentConfig, AgentTool } from '@mohanscodex/spectra-agent';
 import type { Budget, DelegateOptions, DelegationResult, TaskConfig } from './types.js';
 import type { SessionManager } from './session-manager.js';
 
 interface AgentRegistryEntry {
-	model?: Model;
+	model?: AgentConfig['model'];
 	systemPrompt?: string;
 	tools?: AgentTool[];
 }

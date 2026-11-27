@@ -47,16 +47,15 @@ const engine = new SessionEngine({
     { limiter: new LocalRateLimiter(60, 60000), key: "tenant" },
     { limiter: new LocalRateLimiter(15, 60000), key: "user" },
   ]),
+  defaultModel: "openai/gpt-4o",
+  defaultSystemPrompt: "You are a helpful assistant.",
   maxConcurrentSessions: 100,
 });
 
 engine.start();
 
 // Full lifecycle in one call
-const result = await engine.run("user-123", "What is Rust?", undefined, {
-  model: { id: "gpt-4o", name: "GPT-4o", provider: "openai-completions", api: "openai" },
-  systemPrompt: "You are a helpful assistant.",
-});
+const result = await engine.run("user-123", "What is Rust?");
 console.log(result.finalMessage);
 
 // Streaming variant — yields events as they happen
@@ -110,6 +109,8 @@ const engine = new SessionEngine({
   sessionManager: new SessionManager(new InMemorySessionStore()),
   rateLimiter?: RateLimiter,
   circuitBreaker?: CircuitBreaker,
+  defaultModel?: Model | string,
+  defaultSystemPrompt?: string,
   maxConcurrentSessions?: number,
   sessionTimeoutMs?: number,
   engineId?: string,
@@ -118,10 +119,13 @@ const engine = new SessionEngine({
 engine.start();
 const result = await engine.run(userId, input, sessionId?, options?);
 const stream = await engine.runStreaming(userId, input, sessionId?, options?);
+const textStream = engine.streamText(userId, input, sessionId?, options?);
 await engine.stop(drain?);
 const health = await engine.health();
 engine.abortSession(sessionId);
 ```
+
+`run()` returns `{ sessionId, events, text, finalMessage, usage, tokenUsage, toolCalls, toolResults, stopReason, errorMessage?, object? }`. `options` accepts `model`, `systemPrompt` (new sessions only), `tools`, `streamOptions`, `tenantId`, and `schema` for a validated `object`. New sessions require `options.model` or `defaultModel`.
 
 ### SessionManager
 

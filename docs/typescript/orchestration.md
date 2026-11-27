@@ -21,24 +21,33 @@ const engine = new SessionEngine({
     { limiter: new LocalRateLimiter(60, 60000), key: "tenant" },
     { limiter: new LocalRateLimiter(15, 60000), key: "user" },
   ]),
+  defaultModel: "openai/gpt-4o",
+  defaultSystemPrompt: "You are a helpful assistant.",
   maxConcurrentSessions: 100,
 });
 
 engine.start();
 
 // Blocking — returns when agent loop completes
-const result = await engine.run("user-123", "What is Rust?", undefined, {
-  model: { id: "gpt-4o", name: "GPT-4o", provider: "openai", api: "openai-completions" },
+const result = await engine.run("user-123", "What is Rust?");
+console.log(result.text);          // final assistant turn
+console.log(result.usage);         // aggregated usage
+console.log(result.toolCalls, result.toolResults, result.stopReason);
+
+// Structured result — final text parsed and validated
+const { object } = await engine.run("user-123", "Return a city", undefined, {
+  schema: z.object({ city: z.string() }),
 });
-console.log(result.finalMessage);
-console.log(result.tokenUsage);
 
 // Streaming — yields events as they happen
-const stream = await engine.runStreaming("user-456", "Explain Kubernetes", existingSessionId, {
-  model: { id: "claude-sonnet-4-20250514", name: "Claude", provider: "anthropic", api: "anthropic-messages" },
-});
+const stream = await engine.runStreaming("user-456", "Explain Kubernetes", existingSessionId);
 for await (const event of stream) {
   console.log(event.type, event);
+}
+
+// Streaming text only
+for await (const delta of engine.streamText("user-456", "Explain Kubernetes", existingSessionId)) {
+  process.stdout.write(delta);
 }
 
 await engine.stop(true); // graceful drain
@@ -78,7 +87,7 @@ import {
 
 const sessions = new SessionManager(new InMemorySessionStore());
 const session = await sessions.create({
-  model: { id: "gpt-4o", name: "GPT-4o", provider: "openai", api: "openai-completions" },
+  model: "openai/gpt-4o",
   systemPrompt: "You are a helpful assistant.",
 });
 
@@ -123,12 +132,12 @@ import { AgentRegistry } from "@mohanscodex/spectra-app";
 const orchestrator = new AgentRegistry();
 
 orchestrator.registerAgent("researcher", {
-  model: { id: "gpt-4o", name: "GPT-4o", provider: "openai", api: "openai-completions" },
+  model: "openai/gpt-4o",
   systemPrompt: "You are a research specialist.",
 });
 
 orchestrator.registerAgent("coder", {
-  model: { id: "claude-sonnet-4-20250514", name: "Claude", provider: "anthropic", api: "anthropic-messages" },
+  model: "anthropic/claude-sonnet-4-20250514",
   systemPrompt: "You are a coding specialist.",
 });
 

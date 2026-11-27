@@ -1,16 +1,18 @@
-import type { Message, StreamOptions, Usage } from '@mohanscodex/spectra-ai';
+import type { Message, StreamOptions, Usage, ToolCall, ToolResultMessage, StopReason } from '@mohanscodex/spectra-ai';
 import type { AgentEvent, AgentConfig } from '@mohanscodex/spectra-agent';
-import { Agent } from '@mohanscodex/spectra-agent';
+import { Agent, parseStructuredOutput } from '@mohanscodex/spectra-agent';
 import type {
 	Session,
 	SessionEngineConfig,
 	SessionEngineResult,
+	SessionRunOptions,
 	EngineLifecycle,
 	EngineEvent,
 	RateLimiter,
 	ConnectionBridge,
 	HealthStatus,
 	MessageEntry,
+	SessionConfig,
 } from './types.js';
 
 interface ActiveSession {
@@ -22,6 +24,47 @@ interface ActiveSession {
 
 function isMessageEntry(entry: Session['entries'][number]): entry is MessageEntry {
 	return entry.type === 'message';
+}
+
+function summarizeMessages(messages: readonly Message[]): {
+	text: string;
+	usage: Usage;
+	toolCalls: ToolCall[];
+	toolResults: ToolResultMessage[];
+	stopReason: StopReason;
+	errorMessage?: string;
+} {
+	const usage: Usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+	const toolCalls: ToolCall[] = [];
+	const toolResults: ToolResultMessage[] = [];
+	let finalAssistant: Extract<Message, { role: 'assistant' }> | undefined;
+	for (const message of messages) {
+		if (message.role === 'assistant') {
+			finalAssistant = message;
+			usage.input += message.usage.input;
+			usage.output += message.usage.output;
+			usage.cacheRead += message.usage.cacheRead;
+			usage.cacheWrite += message.usage.cacheWrite;
+			usage.totalTokens += message.usage.totalTokens;
+			toolCalls.push(...message.content.filter((content): content is ToolCall => content.type === 'toolCall'));
+		} else if (message.role === 'toolResult') {
+			toolResults.push(message);
+		}
+	}
+	const text = finalAssistant
+		? finalAssistant.content
+			.filter((content): content is Extract<typeof content, { type: 'text' }> => content.type === 'text')
+			.map((content) => content.text)
+			.join('')
+		: '';
+	return {
+		text,
+		usage,
+		toolCalls,
+		toolResults,
+		stopReason: finalAssistant?.stopReason ?? 'stop',
+		...(finalAssistant?.errorMessage ? { errorMessage: finalAssistant.errorMessage } : {}),
+	};
 }
 
 export class SessionEngine {
@@ -75,17 +118,53 @@ export class SessionEngine {
 		this._lifecycle = 'stopped';
 	}
 
+	private newSessionConfig(options?: { model?: AgentConfig['model']; systemPrompt?: string }): SessionConfig {
+		const model = options?.model ?? this.config.defaultModel;
+		if (!model) {
+			throw new Error('A model is required to create a session. Pass options.model or set defaultModel on SessionEngine.');
+		}
+		const systemPrompt = options?.systemPrompt ?? this.config.defaultSystemPrompt;
+		return systemPrompt ? { model, systemPrompt } : { model };
+	}
+
+	private createAgent(session: Session, options?: SessionRunOptions): Agent {
+		return new Agent({
+			model: session.model,
+			systemPrompt: session.config.systemPrompt,
+			tools: options?.tools ?? session.config.tools,
+			maxTurns: session.config.maxTurns,
+			toolExecution: session.config.toolExecution,
+			beforeToolCall: session.config.beforeToolCall,
+			afterToolCall: session.config.afterToolCall,
+			transformContext: session.config.transformContext,
+			beforeModelCall: session.config.beforeModelCall,
+			convertToLlm: session.config.convertToLlm,
+			getApiKey: session.config.getApiKey,
+			contextMessages: session.config.contextMessages,
+			safety: session.config.safety,
+			streamOptions: options?.streamOptions ?? session.config.streamOptions ?? this.config.defaultStreamOptions,
+			provenance: this.config.provenance ?? session.config.provenance,
+		});
+	}
+
 	async run(
 		userId: string,
 		input: string,
 		sessionId?: string,
-		options?: {
-			tenantId?: string;
-			streamOptions?: StreamOptions;
-			tools?: AgentConfig['tools'];
-			model?: AgentConfig['model'];
-		},
-	): Promise<SessionEngineResult> {
+		options?: SessionRunOptions,
+	): Promise<SessionEngineResult>;
+	async run<T>(
+		userId: string,
+		input: string,
+		sessionId: string | undefined,
+		options: SessionRunOptions<T> & { schema: NonNullable<SessionRunOptions<T>['schema']> },
+	): Promise<SessionEngineResult<T> & { object: T }>;
+	async run<T>(
+		userId: string,
+		input: string,
+		sessionId?: string,
+		options: SessionRunOptions<T> = {},
+	): Promise<SessionEngineResult<T>> {
 		if (this._lifecycle === 'stopped') {
 			throw new Error('Engine is stopped. Call start() first.');
 		}
@@ -113,8 +192,7 @@ export class SessionEngine {
 			}
 			session = loaded;
 		} else {
-			const model = options?.model ?? { id: '', name: '', provider: '', api: '' };
-			session = await this.config.sessionManager.create({ model }, userId, options?.tenantId);
+			session = await this.config.sessionManager.create(this.newSessionConfig(options), userId, options?.tenantId);
 		}
 
 		const abortController = new AbortController();
@@ -124,17 +202,7 @@ export class SessionEngine {
 			abortController.abort();
 		}, this.config.sessionTimeoutMs ?? 300000);
 
-		const agent = new Agent({
-			model: session.model,
-			systemPrompt: session.config.systemPrompt,
-			tools: options?.tools ?? session.config.tools,
-			toolExecution: session.config.toolExecution,
-			beforeToolCall: session.config.beforeToolCall,
-			afterToolCall: session.config.afterToolCall,
-			transformContext: session.config.transformContext,
-			streamOptions: options?.streamOptions ?? this.config.defaultStreamOptions,
-			provenance: this.config.provenance ?? session.config.provenance,
-		});
+		const agent = this.createAgent(session, options);
 
 		agent.restoreHistory(session.entries.filter(isMessageEntry).map((entry) => entry.message));
 
@@ -147,7 +215,6 @@ export class SessionEngine {
 		this.activeSessions.set(session.id, active);
 
 		const events: AgentEvent[] = [];
-		let finalMessage = '';
 
 		try {
 			for await (const event of agent.run(input)) {
@@ -169,13 +236,6 @@ export class SessionEngine {
 					this.config.sessionManager.appendAudit(session, event.eventType, event.details);
 					await this.config.sessionManager.save(session);
 				}
-
-				if (event.type === 'turn_end') {
-					const content = event.message.content[0];
-					if (content?.type === 'text') {
-						finalMessage = content.text;
-					}
-				}
 			}
 		} catch (err) {
 			this.emit('error', {
@@ -196,37 +256,31 @@ export class SessionEngine {
 			this.activeSessions.delete(session.id);
 		}
 
-		const tokenUsage: Usage = {
-			input: 0,
-			output: 0,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 0,
-		};
-
-		const assistantMsg = agent.messages.find((m) => m.role === 'assistant');
-		if (assistantMsg?.role === 'assistant') {
-			Object.assign(tokenUsage, assistantMsg.usage);
-		}
-
-		return {
+		const summary = summarizeMessages(agent.messages);
+		const usage = summary.usage;
+		const result: SessionEngineResult<T> = {
 			sessionId: session.id,
 			events,
-			finalMessage,
-			tokenUsage,
+			finalMessage: summary.text,
+			text: summary.text,
+			tokenUsage: usage,
+			usage,
+			toolCalls: summary.toolCalls,
+			toolResults: summary.toolResults,
+			stopReason: summary.stopReason,
+			...(summary.errorMessage ? { errorMessage: summary.errorMessage } : {}),
 		};
+		if (options.schema) {
+			result.object = parseStructuredOutput(summary.text, options.schema);
+		}
+		return result;
 	}
 
 	async runStreaming(
 		userId: string,
 		input: string,
 		sessionId?: string,
-		options?: {
-			tenantId?: string;
-			streamOptions?: StreamOptions;
-			tools?: AgentConfig['tools'];
-			model?: AgentConfig['model'];
-		},
+		options?: SessionRunOptions,
 	): Promise<AsyncGenerator<AgentEvent>> {
 		if (this._lifecycle === 'stopped') {
 			throw new Error('Engine is stopped. Call start() first.');
@@ -253,8 +307,7 @@ export class SessionEngine {
 			if (!loaded) throw new Error(`Session not found: ${sessionId}`);
 			session = loaded;
 		} else {
-			const model = options?.model ?? { id: '', name: '', provider: '', api: '' };
-			session = await this.config.sessionManager.create({ model }, userId, options?.tenantId);
+			session = await this.config.sessionManager.create(this.newSessionConfig(options), userId, options?.tenantId);
 		}
 
 		const abortController = new AbortController();
@@ -264,17 +317,7 @@ export class SessionEngine {
 			abortController.abort();
 		}, this.config.sessionTimeoutMs ?? 300000);
 
-		const agent = new Agent({
-			model: session.model,
-			systemPrompt: session.config.systemPrompt,
-			tools: options?.tools ?? session.config.tools,
-			toolExecution: session.config.toolExecution,
-			beforeToolCall: session.config.beforeToolCall,
-			afterToolCall: session.config.afterToolCall,
-			transformContext: session.config.transformContext,
-			streamOptions: options?.streamOptions ?? this.config.defaultStreamOptions,
-			provenance: this.config.provenance ?? session.config.provenance,
-		});
+		const agent = this.createAgent(session, options);
 
 		agent.restoreHistory(session.entries.filter(isMessageEntry).map((entry) => entry.message));
 
@@ -327,6 +370,21 @@ export class SessionEngine {
 				engine.activeSessions.delete(sess.id);
 			}
 		})(this, session, agent, timeout);
+	}
+
+	/** Yield only assistant text deltas for this turn. */
+	async *streamText(
+		userId: string,
+		input: string,
+		sessionId?: string,
+		options?: SessionRunOptions,
+	): AsyncGenerator<string> {
+		const events = await this.runStreaming(userId, input, sessionId, options);
+		for await (const event of events) {
+			if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
+				yield event.assistantMessageEvent.delta;
+			}
+		}
 	}
 
 	async health(): Promise<HealthStatus> {

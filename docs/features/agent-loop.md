@@ -40,9 +40,9 @@
 ## Outputs
 
 - `run()` yields `AgentEvent` variants: `agent_start`, `message_start`, `message_update`, `message_end`, `turn_start`, `turn_end`, `tool_execution_start`, `tool_execution_update`, `tool_execution_end`, `safety`, `audit`, `agent_end`.
-- `generate()` consumes the same event stream and returns `AgentGenerateResult`: final assistant `text`, full `messages`, aggregated `toolCalls`/`toolResults`, summed `usage`, `stopReason`, and `errorMessage`. Provider failures follow the `run()` convention (no throw). With `options.schema` it returns `AgentStructuredResult` and adds a validated `object`; the JSON instruction is added as request-only developer context for that run.
+- `generate()` consumes the same event stream and returns `AgentGenerateResult`: final assistant `text`, full `messages`, aggregated `toolCalls`/`toolResults`, summed `usage`, `stopReason`, and `errorMessage`. Provider failures follow the `run()` convention (no throw). With `options.schema` it returns `AgentStructuredResult` and adds a validated `object`; the JSON instruction is added as request-only developer context, OpenAI-family models also receive a native JSON-schema `responseFormat`, and invalid output gets one repair attempt (`schemaRetries`, default 1) before the last validation error is thrown.
 - `streamText()` yields only `message_update` text deltas. Both helpers delegate to `run()`, which remains the full-fidelity API.
-- `run()`/`generate()`/`streamText()` take `AgentRunOptions`: `signal`, a per-run `maxTurns` override, and request-only `contextMessages` merged after `config.contextMessages` and cleared when the run ends.
+- `run()`/`generate()`/`streamText()` take `AgentRunOptions`: `signal`, a per-run `maxTurns` override, request-only `contextMessages` merged after `config.contextMessages`, and per-run `streamOptions` merged over the configured ones; all are cleared when the run ends.
 - `safety` carries `kind` (`repetition` | `output_bloat`), `severity` (`warning` | `interrupt`), a human-readable message, and details.
 - Terminal `agent_end` carries the full `Message[]`; the internal `AgentEventStream` treats it as the completion event (`agent.ts:126-140`).
 - Subscribers registered with `subscribe()` receive the same events; listener exceptions are swallowed so one failing subscriber cannot break the run (`agent.ts:252-262`).

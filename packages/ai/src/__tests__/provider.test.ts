@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { registerProvider, getProvider, listProviders, stream, getModels } from '../registry.js';
 import { createAnthropicProvider } from '../providers/anthropic.js';
+import { createOpenAICompletionsProvider } from '../providers/openai-completions.js';
 import {
 	CODEX_CLIENT_VERSION,
 	createOpenAICodexResponsesProvider,
@@ -73,6 +74,33 @@ describe('openai-codex model catalog', () => {
 			'X-Model': 'model',
 			'X-Request': 'request',
 		});
+	});
+
+	it('forwards a JSON schema response format to Chat Completions', async () => {
+		const requestSpy = vi.fn(async () => new Response('', { status: 400 }));
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = requestSpy as typeof fetch;
+		try {
+			const provider = createOpenAICompletionsProvider();
+			await provider.stream(
+				{ id: 'gpt-4o', name: 'GPT-4o', provider: 'openai-completions', api: 'openai-chat' },
+				{ messages: [] },
+				{
+					apiKey: 'test-key',
+					responseFormat: { type: 'json_schema', name: 'response', schema: { type: 'object' } },
+				},
+			).result().catch(() => undefined);
+
+			const [input, init] = requestSpy.mock.calls[0] as unknown as [string | URL | Request, RequestInit | undefined];
+			const request = new Request(input, init);
+			const body = await request.json() as Record<string, unknown>;
+			expect(body.response_format).toEqual({
+				type: 'json_schema',
+				json_schema: { name: 'response', schema: { type: 'object' } },
+			});
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
 	});
 
 	it('sends the Codex-specific Responses request contract', async () => {

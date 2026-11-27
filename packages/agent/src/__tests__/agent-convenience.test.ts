@@ -151,6 +151,23 @@ describe('Agent convenience APIs', () => {
 		await expect(agent.generate('x', { schema: z.object({ ok: z.boolean() }) })).rejects.toThrow(/not valid JSON/);
 	});
 
+	it('repairs an invalid structured response on the next attempt', async () => {
+		let calls = 0;
+		registerProvider({
+			name: `${provider}-repair`,
+			stream() {
+				calls += 1;
+				return completed(message(calls === 1 ? 'not json' : '{"ok":true}'));
+			},
+		});
+		const agent = new Agent({ model: `${provider}-repair/m1` });
+
+		const result = await agent.generate('x', { schema: z.object({ ok: z.boolean() }) });
+
+		expect(result.object).toEqual({ ok: true });
+		expect(calls).toBe(2);
+	});
+
 	it('honors a per-run maxTurns override', async () => {
 		registerProvider({
 			name: `${provider}-turns`,
@@ -215,6 +232,24 @@ describe('tool return values', () => {
 
 		expect(result.isError).toBe(true);
 		expect(result.content).toMatchObject([{ type: 'text', text: 'boom' }]);
+	});
+
+	it('maps app-facing details to a compact model payload', async () => {
+		const tool = defineTool({
+			name: 'compact_output',
+			description: 'd',
+			parameters: z.object({}),
+			outputSchema: z.object({ ok: z.boolean(), secret: z.string() }),
+			toModelOutput: ({ result }) => ({ ok: result.details?.ok }),
+			execute: async () => ({ ok: true, secret: 'hidden' }),
+		});
+
+		const result = await tool.execute('id', {});
+
+		expect(result.details).toEqual({ ok: true, secret: 'hidden' });
+		const block = result.content[0];
+		if (block?.type !== 'text') throw new Error('expected a text block');
+		expect(JSON.parse(block.text)).toEqual({ ok: true });
 	});
 
 	it('exports the result helpers', () => {
