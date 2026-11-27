@@ -67,6 +67,15 @@ function summarizeMessages(messages: readonly Message[]): {
 	};
 }
 
+function splitSessionArgs<T>(
+	first?: string | SessionRunOptions<T>,
+	second?: SessionRunOptions<T>,
+): { sessionId?: string; options: SessionRunOptions<T> } {
+	if (typeof first === 'string') return { sessionId: first, options: second ?? {} };
+	if (first === undefined) return { options: second ?? {} };
+	return { options: first };
+}
+
 export class SessionEngine {
 	private config: SessionEngineConfig;
 	private activeSessions = new Map<string, ActiveSession>();
@@ -150,9 +159,19 @@ export class SessionEngine {
 	async run(
 		userId: string,
 		input: string,
+		options?: SessionRunOptions,
+	): Promise<SessionEngineResult>;
+	async run(
+		userId: string,
+		input: string,
 		sessionId?: string,
 		options?: SessionRunOptions,
 	): Promise<SessionEngineResult>;
+	async run<T>(
+		userId: string,
+		input: string,
+		options: SessionRunOptions<T> & { schema: NonNullable<SessionRunOptions<T>['schema']> },
+	): Promise<SessionEngineResult<T> & { object: T }>;
 	async run<T>(
 		userId: string,
 		input: string,
@@ -162,9 +181,10 @@ export class SessionEngine {
 	async run<T>(
 		userId: string,
 		input: string,
-		sessionId?: string,
-		options: SessionRunOptions<T> = {},
+		sessionIdOrOptions?: string | SessionRunOptions<T>,
+		maybeOptions?: SessionRunOptions<T>,
 	): Promise<SessionEngineResult<T>> {
+		const { sessionId, options } = splitSessionArgs(sessionIdOrOptions, maybeOptions);
 		if (this._lifecycle === 'stopped') {
 			throw new Error('Engine is stopped. Call start() first.');
 		}
@@ -279,9 +299,21 @@ export class SessionEngine {
 	async runStreaming(
 		userId: string,
 		input: string,
+		options?: SessionRunOptions,
+	): Promise<AsyncGenerator<AgentEvent>>;
+	async runStreaming(
+		userId: string,
+		input: string,
 		sessionId?: string,
 		options?: SessionRunOptions,
+	): Promise<AsyncGenerator<AgentEvent>>;
+	async runStreaming(
+		userId: string,
+		input: string,
+		sessionIdOrOptions?: string | SessionRunOptions,
+		maybeOptions?: SessionRunOptions,
 	): Promise<AsyncGenerator<AgentEvent>> {
+		const { sessionId, options } = splitSessionArgs(sessionIdOrOptions, maybeOptions);
 		if (this._lifecycle === 'stopped') {
 			throw new Error('Engine is stopped. Call start() first.');
 		}
@@ -373,12 +405,24 @@ export class SessionEngine {
 	}
 
 	/** Yield only assistant text deltas for this turn. */
-	async *streamText(
+	streamText(
+		userId: string,
+		input: string,
+		options?: SessionRunOptions,
+	): AsyncGenerator<string>;
+	streamText(
 		userId: string,
 		input: string,
 		sessionId?: string,
 		options?: SessionRunOptions,
+	): AsyncGenerator<string>;
+	async *streamText(
+		userId: string,
+		input: string,
+		sessionIdOrOptions?: string | SessionRunOptions,
+		maybeOptions?: SessionRunOptions,
 	): AsyncGenerator<string> {
+		const { sessionId, options } = splitSessionArgs(sessionIdOrOptions, maybeOptions);
 		const events = await this.runStreaming(userId, input, sessionId, options);
 		for await (const event of events) {
 			if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {

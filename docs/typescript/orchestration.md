@@ -35,7 +35,7 @@ console.log(result.usage);         // aggregated usage
 console.log(result.toolCalls, result.toolResults, result.stopReason);
 
 // Structured result — final text parsed and validated
-const { object } = await engine.run("user-123", "Return a city", undefined, {
+const { object } = await engine.run("user-123", "Return a city", {
   schema: z.object({ city: z.string() }),
 });
 

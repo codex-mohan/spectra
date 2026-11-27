@@ -16,7 +16,15 @@ function normalizeToolResult<TDetails>(
 	output: { toolName: string; schema?: z.ZodType<TDetails>; validation: 'strict' | 'warn' },
 ): ToolResult<TDetails> {
 	if (typeof value === 'string') return textResult<TDetails>(value);
-	if (isToolResult(value)) return value;
+	if (isToolResult(value)) {
+		if (!output.schema || value.details === undefined) return value;
+		const parsed = output.schema.safeParse(value.details);
+		if (!parsed.success) {
+			if (output.validation !== 'strict') return value;
+			return errorResult<TDetails>(`Invalid output for tool "${output.toolName}": ${parsed.error.message}`);
+		}
+		return { ...value, details: parsed.data };
+	}
 	let data: unknown = value;
 	if (output.schema) {
 		const parsed = output.schema.safeParse(value);
@@ -34,10 +42,10 @@ function normalizeToolResult<TDetails>(
 	};
 }
 
-function applyModelOutput<TDetails>(
+function applyModelOutput<TDetails, TArgs>(
 	result: ToolResult<TDetails>,
-	mapper: ToolModelOutputMapper<TDetails> | undefined,
-	context: { toolCallId: string; args: Record<string, unknown> },
+	mapper: ToolModelOutputMapper<TDetails, TArgs> | undefined,
+	context: { toolCallId: string; args: TArgs },
 ): ToolResult<TDetails> {
 	if (!mapper) return result;
 	const mapped = mapper({ ...context, result });
@@ -50,9 +58,9 @@ function applyModelOutput<TDetails>(
 	return { ...result, content: textResult(JSON.stringify(mapped) ?? String(mapped)).content };
 }
 
-export type ToolModelOutputMapper<TDetails> = (context: {
+export type ToolModelOutputMapper<TDetails, TArgs = Record<string, unknown>> = (context: {
 	toolCallId: string;
-	args: Record<string, unknown>;
+	args: TArgs;
 	result: ToolResult<TDetails>;
 }) => ToolReturn<unknown>;
 
@@ -66,7 +74,7 @@ export function defineTool<T extends z.ZodType, TDetails = unknown>(schema: {
 	/** `strict` (default) returns an error result on mismatch; `warn` keeps the real result. */
 	outputValidation?: 'strict' | 'warn';
 	/** Map the app-facing result to the content the model receives. */
-	toModelOutput?: ToolModelOutputMapper<TDetails>;
+	toModelOutput?: ToolModelOutputMapper<TDetails, z.infer<T>>;
 	promptGuidelines?: string[];
 	execute: (
 		args: z.infer<T>,
@@ -113,7 +121,7 @@ export function defineTool<T extends z.ZodType, TDetails = unknown>(schema: {
 				schema: schema.outputSchema,
 				validation: schema.outputValidation ?? 'strict',
 			});
-			return applyModelOutput(normalized, schema.toModelOutput, { toolCallId, args });
+			return applyModelOutput(normalized, schema.toModelOutput, { toolCallId, args: args as z.infer<T> });
 		},
 	};
 }

@@ -32,7 +32,7 @@ const weatherTool = defineTool({
 - **`onUpdate`** — Report partial progress during long-running operations
 - **Return value** — a `ToolResult`, a plain string (sent as text), or an object (JSON text plus `details`). `textResult()` and `errorResult()` are exported for the explicit shape.
 - **Output validation** — add `outputSchema` to validate structured returns. `outputValidation: "strict"` (default) turns a mismatch into an error result; `"warn"` keeps the real result for side-effecting tools. `details` is typed as the schema output.
-- **`toModelOutput`** — map the app-facing result to a compact payload for the model while `details` keeps the full object.
+- **`toModelOutput`** — map the app-facing result to a compact payload for the model while `details` keeps the full object. Mapper `args` are typed from `parameters`.
 
 ## Tool Execution Modes
 

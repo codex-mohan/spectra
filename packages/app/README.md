@@ -28,6 +28,8 @@ For Redis backends:
 bun add @mohanscodex/spectra-app ioredis
 ```
 
+`SQLiteSessionStore` loads `better-sqlite3` lazily on first use, so importing the package never requires the native driver. Install `better-sqlite3` only when you use that store.
+
 Depends on `@mohanscodex/spectra-ai` and `@mohanscodex/spectra-agent`.
 
 ## Quick Start
@@ -117,7 +119,9 @@ const engine = new SessionEngine({
 });
 
 engine.start();
-const result = await engine.run(userId, input, sessionId?, options?);
+const result = await engine.run(userId, input);
+const resultWithSession = await engine.run(userId, input, sessionId);
+const resultWithOptions = await engine.run(userId, input, { model: "openai/gpt-4o" });
 const stream = await engine.runStreaming(userId, input, sessionId?, options?);
 const textStream = engine.streamText(userId, input, sessionId?, options?);
 await engine.stop(drain?);

@@ -614,6 +614,17 @@ describe('SessionEngine streaming with persistence', () => {
 		await engine.stop(false);
 	});
 
+	it('accepts run options without a session id', async () => {
+		const sessionManager = new SessionManager(new InMemorySessionStore());
+		const engine = new SessionEngine({ sessionManager });
+		engine.start();
+
+		const result = await engine.run('user-options', 'hello', { model: 'test/m1' });
+
+		expect(result.text).toBe('Test response');
+		await engine.stop(false);
+	});
+
 	it('should create new session when no sessionId given', async () => {
 		const store = new InMemorySessionStore();
 		const sessionManager = new SessionManager(store);

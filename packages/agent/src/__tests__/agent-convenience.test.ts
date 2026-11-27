@@ -252,6 +252,23 @@ describe('tool return values', () => {
 		expect(JSON.parse(block.text)).toEqual({ ok: true });
 	});
 
+	it('validates details on an explicit ToolResult', async () => {
+		const tool = defineTool({
+			name: 'explicit_details',
+			description: 'd',
+			parameters: z.object({}),
+			outputSchema: z.object({ ok: z.boolean() }),
+			execute: async () => ({ content: [{ type: 'text', text: 'done' }], details: { ok: 'nope' } as unknown as { ok: boolean } }),
+		});
+
+		const result = await tool.execute('id', {});
+
+		expect(result.isError).toBe(true);
+		const block = result.content[0];
+		if (block?.type !== 'text') throw new Error('expected a text block');
+		expect(block.text).toContain('Invalid output for tool "explicit_details"');
+	});
+
 	it('exports the result helpers', () => {
 		expect(textResult('hello').content).toMatchObject([{ type: 'text', text: 'hello' }]);
 	});

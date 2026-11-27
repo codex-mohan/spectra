@@ -1,22 +1,41 @@
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 import { dirname } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import type { Session, SessionFilter, SessionStore } from './types.js';
 
 export class SQLiteSessionStore implements SessionStore {
-	private db: Database.Database;
+	private db?: Database.Database;
+	private opening?: Promise<Database.Database>;
 
-	constructor(dbPath: string) {
+	constructor(private readonly dbPath: string) {
 		const dir = dirname(dbPath);
 		if (dir && dir !== '.') {
 			mkdirSync(dir, { recursive: true });
 		}
-		this.db = new Database(dbPath);
-		this.initSchema();
 	}
 
-	private initSchema(): void {
-		this.db.exec(`
+	/**
+	 * Load `better-sqlite3` on first use so importing the package never requires
+	 * the optional native dependency.
+	 */
+	private async connect(): Promise<Database.Database> {
+		if (this.db) return this.db;
+		this.opening ??= import('better-sqlite3')
+			.then(({ default: DatabaseCtor }) => {
+				const db = new DatabaseCtor(this.dbPath);
+				this.initSchema(db);
+				this.db = db;
+				return db;
+			})
+			.catch((error: unknown) => {
+				this.opening = undefined;
+				throw error;
+			});
+		return this.opening;
+	}
+
+	private initSchema(db: Database.Database): void {
+		db.exec(`
       CREATE TABLE IF NOT EXISTS sessions (
         id TEXT PRIMARY KEY,
         model TEXT NOT NULL,
@@ -33,8 +52,9 @@ export class SQLiteSessionStore implements SessionStore {
 	}
 
 	async create(session: Session): Promise<Session> {
+		const db = await this.connect();
 		const now = Date.now();
-		const stmt = this.db.prepare(`
+		const stmt = db.prepare(`
       INSERT INTO sessions (id, model, config, metadata, entries, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `);
@@ -51,7 +71,8 @@ export class SQLiteSessionStore implements SessionStore {
 	}
 
 	async load(id: string): Promise<Session | null> {
-		const stmt = this.db.prepare(`SELECT * FROM sessions WHERE id = ?`);
+		const db = await this.connect();
+		const stmt = db.prepare(`SELECT * FROM sessions WHERE id = ?`);
 		const row = stmt.get(id) as
 			| {
 					id: string;
@@ -69,7 +90,8 @@ export class SQLiteSessionStore implements SessionStore {
 	}
 
 	async save(session: Session): Promise<void> {
-		const stmt = this.db.prepare(`
+		const db = await this.connect();
+		const stmt = db.prepare(`
       INSERT INTO sessions (id, model, config, metadata, entries, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
@@ -91,11 +113,13 @@ export class SQLiteSessionStore implements SessionStore {
 	}
 
 	async delete(id: string): Promise<void> {
-		const stmt = this.db.prepare(`DELETE FROM sessions WHERE id = ?`);
+		const db = await this.connect();
+		const stmt = db.prepare(`DELETE FROM sessions WHERE id = ?`);
 		stmt.run(id);
 	}
 
 	async list(filter?: SessionFilter): Promise<Session[]> {
+		const db = await this.connect();
 		let sql = `SELECT * FROM sessions`;
 		const conditions: string[] = [];
 		const params: unknown[] = [];
@@ -124,7 +148,7 @@ export class SQLiteSessionStore implements SessionStore {
 			}
 		}
 
-		const stmt = this.db.prepare(sql);
+		const stmt = db.prepare(sql);
 		const rows = stmt.all(...params) as Array<{
 			id: string;
 			model: string;
@@ -150,7 +174,19 @@ export class SQLiteSessionStore implements SessionStore {
 	}
 
 	close(): void {
-		this.db.close();
+		if (this.db) {
+			this.db.close();
+			this.db = undefined;
+			return;
+		}
+		void this.opening
+			?.then((db) => {
+				if (this.db === db) {
+					db.close();
+					this.db = undefined;
+				}
+			})
+			.catch(() => {});
 	}
 
 	private hydrate(row: {
