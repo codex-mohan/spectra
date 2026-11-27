@@ -14,6 +14,7 @@ import type { Usage, UsageCost } from '@mohanscodex/spectra-ai';
 import type { ZodType } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { RepetitionDetector, type RepetitionDetection } from './repetition.js';
+import { buildResponseFormat } from './strict-schema.js';
 import type {
 	AgentTool,
 	ToolResult,
@@ -210,15 +211,6 @@ function extractJsonText(text: string): string {
 		}
 	}
 	return candidate;
-}
-
-function nativeResponseFormat(model: Model, schema: ZodType): StreamOptions['responseFormat'] | undefined {
-	if (!['openai', 'openai-completions', 'openai-responses'].includes(model.provider)) return undefined;
-	return {
-		type: 'json_schema',
-		name: 'response',
-		schema: zodToJsonSchema(schema, { target: 'openApi3' }) as Record<string, unknown>,
-	};
 }
 
 export function parseStructuredOutput<T>(text: string, schema: ZodType<T>): T {
@@ -476,7 +468,10 @@ export class Agent {
 		}
 		const schema = options.schema;
 		const instruction = structuredOutputInstruction(schema);
-		const responseFormat = nativeResponseFormat(this.model, schema);
+		const responseFormat = buildResponseFormat(this.model.provider, schema, options.schemaStrict === true);
+		if (options.schemaStrict && !responseFormat) {
+			throw new Error(`schemaStrict is not supported by provider "${this.model.provider}"`);
+		}
 		const attempts = Math.max(0, options.schemaRetries ?? 1);
 		let lastError: Error | undefined;
 		for (let attempt = 0; attempt <= attempts; attempt++) {

@@ -132,7 +132,7 @@ const { object } = await agent.generate("Extract the city", {
 });
 ```
 
-`options` also supports `signal`, a per-run `maxTurns`, and request-only `contextMessages`.
+`options` also supports `signal`, a per-run `maxTurns`, request-only `contextMessages`, `schemaRetries`, and `schemaStrict`. `schemaStrict: true` requests OpenAI strict JSON-schema decoding; it is off by default and requires an object schema with no optional properties.
 
 ### `agent.streamText(input, options?)`
 

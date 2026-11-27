@@ -228,6 +228,8 @@ export interface AgentGenerateOptions<T = unknown> extends AgentRunOptions {
 	schema?: ZodType<T>;
 	/** Repair attempts after invalid JSON or a schema miss. Default 1. */
 	schemaRetries?: number;
+	/** Request OpenAI strict JSON-schema decoding. Off by default; requires an object schema with no optional properties. */
+	schemaStrict?: boolean;
 }
 
 export interface AgentStructuredResult<T> extends AgentGenerateResult {

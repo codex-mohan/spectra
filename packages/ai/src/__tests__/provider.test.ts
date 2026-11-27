@@ -87,7 +87,7 @@ describe('openai-codex model catalog', () => {
 				{ messages: [] },
 				{
 					apiKey: 'test-key',
-					responseFormat: { type: 'json_schema', name: 'response', schema: { type: 'object' } },
+					responseFormat: { type: 'json_schema', name: 'response', schema: { type: 'object' }, strict: true },
 				},
 			).result().catch(() => undefined);
 
@@ -96,7 +96,7 @@ describe('openai-codex model catalog', () => {
 			const body = await request.json() as Record<string, unknown>;
 			expect(body.response_format).toEqual({
 				type: 'json_schema',
-				json_schema: { name: 'response', schema: { type: 'object' } },
+				json_schema: { name: 'response', schema: { type: 'object' }, strict: true },
 			});
 		} finally {
 			globalThis.fetch = originalFetch;
