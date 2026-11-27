@@ -28,7 +28,7 @@ Minimal, ultra-fast, multi-language AI agent framework. Each SDK (Rust, TypeScri
 
 ### Constraints
 
-- **Architecture**: Independent native SDKs per language — no bindings, no FFI, no shared runtime
+- **Architecture**: Independent native SDKs per language — no bindings, no FFI, no shared runtime **in the SDKs**; the app layer (`packages/code`) may use native FFI or bundled native binaries where justified
 - **Monorepo**: Turborepo orchestration, Bun workspaces (TypeScript), Cargo workspace (Rust)
 - **Rust zero unsafe policy**: No unsafe in core logic (FFI boundaries only, though none currently exist)
 - **Rust performance**: opt-level 3, thin LTO, codegen-units 1, strip symbols, panic=abort in release
@@ -196,6 +196,11 @@ spectra/
 - Use `code(type) message` for commits, where `type` is `fix`, `feat`, `chore`, or another accurate category such as `docs`, `test`, or `refactor`. Keep the message imperative, specific, and scoped to the user-visible change. Prefer one concise subject; avoid issue-free bookkeeping language unless the commit is purely maintenance.
 - Do NOT reference pi-mono, "pi-mono inspired", or similar in commit messages or code comments
 - Spectra is an independent project — credit external projects in PR descriptions if needed, not commits
+
+### Commit Discipline
+- **Commit every completed and verified change in the same session.** When work is done and its checks pass (lint → test → build, plus `docs:build` when docs changed), stage the affected files and commit before starting the next task or yielding. Do not leave verified work uncommitted for a later request.
+- **Commit only files that belong to the change.** Leave unrelated working-tree edits alone unless the user explicitly includes them.
+- If verification fails and the failure is environmental/flaky, re-run the affected check; commit only once the deliverable is green.
 
 ### Testing
 - Rust: `cargo test --workspace` (unit + wiremock integration tests in spectra-http)
