@@ -45,6 +45,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | 7 | Plugin system | XL | done (MVP) | 4, 5 |
 | 8 | Adaptive agent profiles (recursive refinement) | XL | blocked | 5, 7 |
 | 9.5 | First-run onboarding and setup | M | in progress | 5 |
+| 9.6 | Test reliability: ACP client and flaky suites | S | done | — |
 | 9 | Trust, distribution, and evidence | XL | planned | — |
 
 Parallel lanes after Phase 1: {2, 3, 4, 5} are independent. Phase 6 needs 5 (permission/settings surface). Phase 7 needs 4 (job lifecycle) and 5 (settings contributions).
@@ -731,6 +732,21 @@ Carried from the earlier plan: classification (retryable vs permanent), replay-s
 - No credentials are written to config; no key is echoed.
 - Completion is stamped only after Done/Skip; crashes re-run setup.
 - Every entry point behaves per the trigger matrix.
+
+---
+
+## Phase 9.6 — Test reliability: ACP client and flaky suites (done)
+
+**Goal:** remove retry masks and timing races from the integration suite.
+
+- `acp.test.ts` uses a line-buffered client, matches responses by request id, attaches before sending, rejects on timeout with captured stderr, and kills children in `afterEach`; no `retry`.
+- Architecture assertions moved to static imports; process tests cover the JSON-RPC surface.
+- Heavy suites use cold-import-safe static imports and platform-calibrated timeouts: custom tools, doctor, LSP diagnostics/admin/writethrough/mux/biome.
+- ACP request errors include stderr; malformed lines are ignored without losing buffered data.
+
+**Verification:** `packages/code` full suite 66 files / 541 tests pass in one run; `acp`, `doctor`, `custom-tools`, and `lsp` pass in isolation and together.
+
+**Non-goals:** changing ACP protocol behavior or adding live-model prompt tests.
 
 ---
 

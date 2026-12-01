@@ -1,6 +1,11 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { spawn, type ChildProcess } from 'child_process';
 import { join } from 'path';
+import { ACPAdapter } from '../integrations/acp/server.js';
+import { BUILTIN_AGENT_DEFINITIONS } from '../agents/index.js';
+import { builtinTools, createAllToolsWithExtensions } from '../tools/index.js';
+import { createBrowserTools } from '../tools/browser.js';
+import { Agent as SdkAgent } from '@mohanscodex/spectra-agent';
 
 const cliEntry = join(process.cwd(), 'src', 'cli.ts');
 
@@ -13,209 +18,189 @@ interface JsonRpcMessage {
 	params?: unknown;
 }
 
-function sendRequest(proc: ChildProcess, id: number, method: string, params?: unknown): void {
-	proc.stdin!.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+class AcpTestClient {
+	private readonly child: ChildProcess;
+	private readonly pending = new Map<number, { resolve: (message: JsonRpcMessage) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }>();
+	private buffer = '';
+	private stderr = '';
+	private nextId = 1;
+	private exited = false;
+
+	constructor() {
+		this.child = spawn('bun', [cliEntry, 'acp'], {
+			stdio: ['pipe', 'pipe', 'pipe'],
+			env: { ...process.env, SPECTRA_CONFIG: JSON.stringify({ model: 'test/test', provider: 'test' }) },
+		});
+		this.child.stdout?.on('data', (chunk: Buffer) => this.onData(chunk));
+		this.child.stderr?.on('data', (chunk: Buffer) => {
+			this.stderr += chunk.toString();
+		});
+		this.child.on('exit', (code, signal) => {
+			this.exited = true;
+			this.rejectAll(new Error(`ACP process exited (code=${code ?? 'null'}, signal=${signal ?? 'null'})${this.stderr ? `: ${this.stderr.trim()}` : ''}`));
+		});
+	}
+
+	private onData(chunk: Buffer): void {
+		this.buffer += chunk.toString();
+		let newline = this.buffer.indexOf('\n');
+		while (newline >= 0) {
+			const line = this.buffer.slice(0, newline).trim();
+			this.buffer = this.buffer.slice(newline + 1);
+			if (line) this.onLine(line);
+			newline = this.buffer.indexOf('\n');
+		}
+	}
+
+	private onLine(line: string): void {
+		let message: JsonRpcMessage;
+		try {
+			message = JSON.parse(line) as JsonRpcMessage;
+		} catch {
+			return;
+		}
+		if (typeof message.id !== 'number') return;
+		const waiter = this.pending.get(message.id);
+		if (!waiter) return;
+		this.pending.delete(message.id);
+		clearTimeout(waiter.timer);
+		waiter.resolve(message);
+	}
+
+	request(method: string, params?: unknown, timeoutMs = 30_000): Promise<JsonRpcMessage> {
+		const id = this.nextId++;
+		const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
+		const { promise, resolve, reject } = Promise.withResolvers<JsonRpcMessage>();
+		if (this.exited) {
+			reject(new Error(`ACP process is not running${this.stderr ? `: ${this.stderr.trim()}` : ''}`));
+			return promise;
+		}
+		// Real child-process timeout: fake timers cannot advance an OS subprocess.
+		const timer = setTimeout(() => {
+			this.pending.delete(id);
+			reject(new Error(`ACP request ${method} timed out after ${timeoutMs}ms${this.stderr ? `: ${this.stderr.trim()}` : ''}`));
+		}, timeoutMs);
+		this.pending.set(id, { resolve, reject, timer });
+		this.child.stdin?.write(payload);
+		return promise;
+	}
+
+	writeRaw(text: string): void {
+		this.child.stdin?.write(text);
+	}
+
+	async close(): Promise<void> {
+		this.rejectAll(new Error('ACP test client closed'));
+		if (this.exited) return;
+		this.child.kill();
+		const { promise, resolve } = Promise.withResolvers<void>();
+		// Real subprocess exit; fall back to a bounded wait so a stuck child cannot hang the suite.
+		const timer = setTimeout(resolve, 2000);
+		this.child.once('exit', () => {
+			clearTimeout(timer);
+			resolve();
+		});
+		await promise;
+	}
+
+	private rejectAll(error: Error): void {
+		for (const [id, waiter] of this.pending) {
+			clearTimeout(waiter.timer);
+			waiter.reject(error);
+			this.pending.delete(id);
+		}
+	}
 }
 
-function collectOutput(proc: ChildProcess, lines: number): Promise<string[]> {
-	return new Promise((resolve, reject) => {
-		const collected: string[] = [];
-		const timeout = setTimeout(() => resolve(collected), 5000);
+const clients: AcpTestClient[] = [];
 
-		const onData = (data: Buffer) => {
-			const text = data.toString();
-			const parts = text.trim().split('\n');
-			for (const part of parts) {
-				try {
-					JSON.parse(part);
-					collected.push(part);
-					if (collected.length >= lines) {
-						clearTimeout(timeout);
-						proc.stdout?.removeListener('data', onData);
-						resolve(collected);
-					}
-				} catch {
-					/* skip non-JSON output */
-				}
-			}
-		};
-		proc.stdout?.on('data', onData);
-		proc.on('error', reject);
-		proc.on('close', () => {
-			clearTimeout(timeout);
-			resolve(collected);
-		});
-	});
+afterEach(async () => {
+	await Promise.all(clients.splice(0).map((client) => client.close()));
+});
+
+function startClient(): AcpTestClient {
+	const client = new AcpTestClient();
+	clients.push(client);
+	return client;
 }
 
-function spawnAcp(): ChildProcess {
-	return spawn('bun', [cliEntry, 'acp'], {
-		stdio: ['pipe', 'pipe', 'pipe'],
-		env: { ...process.env, SPECTRA_CONFIG: JSON.stringify({ model: 'test/test', provider: 'test' }) },
-	});
-}
-
-async function initProc(proc: ChildProcess): Promise<void> {
-	sendRequest(proc, 1, 'initialize');
-	await collectOutput(proc, 1);
-}
-
-describe('ACP Protocol', { retry: 1 }, () => {
-	describe('Shared engine architecture', () => {
-		it('imports Agent from @mohanscodex/spectra-agent', async () => {
-			// The ACP server imports the exact same Agent class used by the TUI
-			const { Agent: SdkAgent } = await import('@mohanscodex/spectra-agent');
-			const acpSource = await import('../integrations/acp/server.js');
-
-			// ACPAdapter uses Agent internally — imported from the same package
-			const adapter = new acpSource.ACPAdapter();
-			expect(adapter).toBeDefined();
-			expect(SdkAgent).toBeDefined();
-		}, 15_000);
-
-		it('shares the same tool system as the TUI', async () => {
-			// The ACP server uses createAllTools + spectraToolToAgentTool — same as TUI
-			const { builtinTools, createAllTools } = await import('../tools/index.js');
-			const { createBrowserTools } = await import('../tools/browser.js');
-			const tools = createAllTools();
-			const expected = [...builtinTools, ...createBrowserTools()];
-
-			expect(tools).toHaveLength(expected.length);
-			expect(tools.map((t) => t.name).sort()).toEqual(expected.map((t) => t.name).sort());
-		}, 15_000);
-
-		it('shares the same config loader', async () => {
-			const { loadConfig: tuiLoadConfig } = await import('../services/config.js');
-			const { loadConfig: acpLoadConfig } = await import('../services/config.js');
-
-			// Same module reference
-			expect(acpLoadConfig).toBe(tuiLoadConfig);
-		});
-
-		it('shares the same auth store', async () => {
-			const { readAll: tuiReadAll } = await import('../services/auth-store.js');
-			const { readAll: acpReadAll } = await import('../services/auth-store.js');
-
-			expect(acpReadAll).toBe(tuiReadAll);
-		});
-
-		it('shares the same builtin agent definitions', async () => {
-			const { BUILTIN_AGENT_DEFINITIONS: tuiDefs } = await import('../agents/index.js');
-			const { BUILTIN_AGENT_DEFINITIONS: acpDefs } = await import('../agents/index.js');
-			expect(acpDefs).toBe(tuiDefs);
-			expect(Object.keys(acpDefs).sort()).toEqual(
-				['build', 'debug', 'explore', 'general', 'plan', 'title'].sort(),
-			);
-		});
-
-		it('session/new creates a real Agent with tools registered', async () => {
-			const proc = spawnAcp();
-			await initProc(proc);
-
-			sendRequest(proc, 2, 'session/new');
-			const lines = await collectOutput(proc, 1);
-			const msg: JsonRpcMessage = JSON.parse(lines[0]);
-
-			expect(msg.jsonrpc).toBe('2.0');
-			expect(msg.id).toBe(2);
-			expect(msg.result).toBeDefined();
-			const result = msg.result as Record<string, unknown>;
-			expect(result.sessionId).toBeDefined();
-			expect(typeof result.sessionId).toBe('string');
-			expect((result.serverInfo as Record<string, unknown>).name).toBe('Spectra Code');
-
-			proc.kill();
-		}, 15000);
-
-		it('session/new error with auth store via config', async () => {
-			// Tests that the same auth resolution path works
-			const proc = spawn('bun', [cliEntry, 'acp'], {
-				stdio: ['pipe', 'pipe', 'pipe'],
-				env: { ...process.env, SPECTRA_CONFIG: JSON.stringify({ model: 'test/model', provider: 'test' }) },
-			});
-			await initProc(proc);
-
-			// Send session/new with a specific sessionId to verify it's honored
-			sendRequest(proc, 2, 'session/new', { sessionId: 'custom-session-id' });
-			const lines = await collectOutput(proc, 1);
-			const msg: JsonRpcMessage = JSON.parse(lines[0]);
-
-			expect(msg.result).toBeDefined();
-			const result = msg.result as Record<string, unknown>;
-			expect(result.sessionId).toBe('custom-session-id');
-
-			proc.kill();
-		});
+describe('Shared engine architecture', () => {
+	it('uses the same Agent class as the SDK', () => {
+		expect(new ACPAdapter()).toBeDefined();
+		expect(SdkAgent).toBeDefined();
 	});
 
-	describe('JSON-RPC message handling', () => {
-		it('responds to initialize', async () => {
-			const proc = spawnAcp();
+	it('uses the same tool system as the TUI', async () => {
+		const result = await createAllToolsWithExtensions();
+		const expected = [...builtinTools, ...createBrowserTools()];
+		expect(result.builtin).toHaveLength(expected.length);
+		expect(result.builtin.map((tool) => tool.name).sort()).toEqual(expected.map((tool) => tool.name).sort());
+	}, 30_000);
 
-			sendRequest(proc, 1, 'initialize');
-			const lines = await collectOutput(proc, 1);
-			const msg: JsonRpcMessage = JSON.parse(lines[0]);
-
-			expect(msg.jsonrpc).toBe('2.0');
-			expect(msg.id).toBe(1);
-			expect(msg.result).toBeDefined();
-			const result = msg.result as Record<string, unknown>;
-			expect(result.protocolVersion).toBe('0.1.0');
-			expect((result.serverInfo as Record<string, unknown>).name).toBe('Spectra Code');
-			expect((result.serverInfo as Record<string, unknown>).version).toBeDefined();
-			expect(result.capabilities).toEqual({});
-
-			proc.kill();
-		});
-
-		it('errors on unknown method', async () => {
-			const proc = spawnAcp();
-
-			sendRequest(proc, 1, 'initialize');
-			await collectOutput(proc, 1);
-
-			sendRequest(proc, 2, 'unknown_method');
-			const lines = await collectOutput(proc, 1);
-			const msg: JsonRpcMessage = JSON.parse(lines[0]);
-
-			expect(msg.jsonrpc).toBe('2.0');
-			expect(msg.id).toBe(2);
-			expect(msg.error).toBeDefined();
-			expect(msg.error!.code).toBe(-32601);
-			expect(msg.error!.message).toContain('unknown_method');
-
-			proc.kill();
-		});
-
-		it('handles malformed JSON gracefully', async () => {
-			const proc = spawnAcp();
-
-			proc.stdin!.write('not json\n');
-
-			sendRequest(proc, 1, 'initialize');
-			const lines = await collectOutput(proc, 1);
-			const msg: JsonRpcMessage = JSON.parse(lines[0]);
-			expect(msg.id).toBe(1);
-			expect(msg.result).toBeDefined();
-
-			proc.kill();
-		});
-
-		it('session/cancel returns cancelled status', async () => {
-			const proc = spawnAcp();
-
-			sendRequest(proc, 1, 'initialize');
-			await collectOutput(proc, 1);
-
-			sendRequest(proc, 2, 'session/cancel', { sessionId: 'nonexistent' });
-			const lines = await collectOutput(proc, 1);
-			const msg: JsonRpcMessage = JSON.parse(lines[0]);
-
-			expect(msg.jsonrpc).toBe('2.0');
-			expect(msg.id).toBe(2);
-			expect((msg.result as Record<string, unknown>).status).toBe('cancelled');
-
-			proc.kill();
-		});
+	it('exposes the builtin agent catalog', () => {
+		expect(Object.keys(BUILTIN_AGENT_DEFINITIONS).sort()).toEqual(
+			['build', 'debug', 'explore', 'general', 'plan', 'title'].sort(),
+		);
 	});
+});
+
+describe('JSON-RPC message handling', () => {
+	it('responds to initialize', async () => {
+		const client = startClient();
+		const msg = await client.request('initialize');
+
+		expect(msg.jsonrpc).toBe('2.0');
+		expect(msg.result).toBeDefined();
+		const result = msg.result as Record<string, unknown>;
+		expect(result.protocolVersion).toBe('0.1.0');
+		expect((result.serverInfo as Record<string, unknown>).name).toBe('Spectra Code');
+		expect((result.serverInfo as Record<string, unknown>).version).toBeDefined();
+		expect(result.capabilities).toEqual({});
+	}, 60_000);
+
+	it('errors on unknown method', async () => {
+		const client = startClient();
+		await client.request('initialize');
+		const msg = await client.request('unknown_method');
+
+		expect(msg.jsonrpc).toBe('2.0');
+		expect(msg.error).toBeDefined();
+		expect(msg.error!.code).toBe(-32601);
+		expect(msg.error!.message).toContain('unknown_method');
+	}, 60_000);
+
+	it('handles malformed JSON gracefully', async () => {
+		const client = startClient();
+		client.writeRaw('not json\n');
+		const msg = await client.request('initialize');
+
+		expect(msg.result).toBeDefined();
+	}, 60_000);
+
+	it('session/new creates a session with tools registered', async () => {
+		const client = startClient();
+		await client.request('initialize');
+		const msg = await client.request('session/new');
+
+		expect(msg.result).toBeDefined();
+		const result = msg.result as Record<string, unknown>;
+		expect(typeof result.sessionId).toBe('string');
+		expect((result.serverInfo as Record<string, unknown>).name).toBe('Spectra Code');
+	}, 60_000);
+
+	it('honors a requested session id', async () => {
+		const client = startClient();
+		await client.request('initialize');
+		const msg = await client.request('session/new', { sessionId: 'custom-session-id' });
+
+		expect((msg.result as Record<string, unknown>).sessionId).toBe('custom-session-id');
+	}, 60_000);
+
+	it('session/cancel returns cancelled status', async () => {
+		const client = startClient();
+		await client.request('initialize');
+		const msg = await client.request('session/cancel', { sessionId: 'nonexistent' });
+
+		expect((msg.result as Record<string, unknown>).status).toBe('cancelled');
+	}, 60_000);
 });

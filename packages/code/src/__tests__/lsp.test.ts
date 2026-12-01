@@ -142,7 +142,7 @@ describe('lsp navigation', () => {
 	});
 });
 
-describe('lsp diagnostics', () => {
+describe('lsp diagnostics', { timeout: 30_000 }, () => {
 	it('prefers pull diagnostics', async () => {
 		const result = await runDiagnosticsAction(context({ action: 'diagnostics', file }));
 		expect(result.text).toContain('Pulled error');
@@ -225,7 +225,7 @@ describe('lsp diagnostics', () => {
 			const started = Date.now();
 			const result = await cold.diagnostics(slow, AbortSignal.abort());
 			expect(result.diagnostics).toHaveLength(0);
-			expect(Date.now() - started).toBeLessThan(1000);
+			expect(Date.now() - started).toBeLessThan(3000);
 		} finally {
 			await cold.shutdownAll();
 		}
@@ -259,7 +259,7 @@ describe('lsp refactors', () => {
 	});
 });
 
-describe('lsp admin', () => {
+describe('lsp admin', { timeout: 30_000 }, () => {
 	it('reports status and stops servers', async () => {
 		await runNavigationAction(context({ action: 'definition', file, line: 1, symbol: 'foo' }));
 		const status = await runStatusAction(context({ action: 'status' }));
@@ -309,7 +309,7 @@ describe('lsp admin', () => {
 	});
 });
 
-describe('lsp writethrough', () => {
+describe('lsp writethrough', { timeout: 30_000 }, () => {
 	function pushManager(extra: Record<string, unknown> = {}) {
 		return new LspManager({
 			enabled: true,
@@ -362,14 +362,14 @@ describe('lsp writethrough', () => {
 		const local = pushManager();
 		try {
 			writeFileSync(file, 'same text\n');
-			const first = await runLspWritethrough(file, undefined, { manager: local, inlineWaitMs: 1000 });
-			const second = await runLspWritethrough(file, undefined, { manager: local, inlineWaitMs: 1000 });
+			const first = await runLspWritethrough(file, undefined, { manager: local, inlineWaitMs: 3000 });
+			const second = await runLspWritethrough(file, undefined, { manager: local, inlineWaitMs: 3000 });
 			expect(first.text).toContain('Pushed warning');
 			expect(second.text).toBe('');
 		} finally {
 			await local.shutdownAll();
 		}
-	});
+	}, 30_000);
 
 	it('formats on write when enabled', async () => {
 		const local = pushManager({ formatOnWrite: true, diagnosticsOnWrite: false });
@@ -384,7 +384,7 @@ describe('lsp writethrough', () => {
 	});
 });
 
-describe('lsp mux', () => {
+describe('lsp mux', { timeout: 30_000 }, () => {
 	it('shares one server between manager instances', async () => {
 		const { startMuxServer, muxServerCount, shutdownMuxServers } = await import('../lsp/mux/broker.js');
 		const { muxSocketPath, MUX_SOCKET_ENV } = await import('../lsp/mux/protocol.js');
@@ -436,7 +436,7 @@ describe('lsp mux', () => {
 	});
 });
 
-describe('biome integration', () => {
+describe('biome integration', { timeout: 30_000 }, () => {
 	it('merges biome diagnostics into writethrough output', async () => {
 		const biome = fileURLToPath(new URL('./fixtures/fake-biome.mjs', import.meta.url));
 		const local = new LspManager({

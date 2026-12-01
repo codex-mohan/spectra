@@ -95,9 +95,9 @@
 
 ## Tests
 
-- `packages/code/src/__tests__/acp.test.ts:110-146` — spawns `bun src/cli.ts acp`, proves `session/new` returns a string session id and honors a client-supplied `sessionId`, and reports server name `Spectra Code`.
-- `packages/code/src/__tests__/acp.test.ts:66-108` — proves ACP and TUI share the same `Agent` class, `loadConfig`, `readAll`, and builtin agent definitions (`build`, `debug`, `explore`, `general`, `plan`, `title`).
-- `packages/code/src/__tests__/acp.test.ts:149-214` — `initialize` shape (`0.1.0`, `Spectra Code`, version, `{}` capabilities), `-32601` for unknown methods, malformed JSON ignored, `session/cancel` returns `cancelled` for a nonexistent session.
+- `packages/code/src/__tests__/acp.test.ts` — `AcpTestClient` buffers stdout into complete lines, matches responses by request id, rejects on timeout with captured stderr, and always kills the child in `afterEach`. No retry wrapper.
+- Architecture assertions are static imports: the ACP adapter, tool system, and builtin agent catalog resolve before any process starts.
+- Process tests cover `initialize` (`0.1.0`, `Spectra Code`, version, `{}` capabilities), `-32601` for unknown methods, malformed JSON ignored, `session/new` session ids (including client-supplied), and `session/cancel` returning `cancelled`.
 - `packages/code/src/__tests__/context-entry-points.test.ts:75-86` — ACP system prompt contains project instructions but not the agent role prompt; memory is not injected.
 - No test drives `session/prompt` end-to-end with a live model or tool calls.
 

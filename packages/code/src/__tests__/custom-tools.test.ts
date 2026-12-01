@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { discoverCustomToolFiles, loadCustomTool } from '../integrations/custom-tools/loader.js';
+import { builtinTools, createAllToolsWithExtensions } from '../tools/index.js';
+import { createBrowserTools } from '../tools/browser.js';
 import { mkdtempSync, writeFileSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -71,12 +73,9 @@ describe('Custom Tools', () => {
 	});
 
 	it('merges into createAllToolsWithExtensions', async () => {
-		const { createAllToolsWithExtensions } = await import('../tools/index.js');
 		const result = await createAllToolsWithExtensions();
-		const { builtinTools } = await import('../tools/index.js');
-		const { createBrowserTools } = await import('../tools/browser.js');
 		expect(result.builtin).toHaveLength(builtinTools.length + createBrowserTools().length);
 		expect(Array.isArray(result.custom)).toBe(true);
 		expect(result.all.length).toBeGreaterThanOrEqual(result.builtin.length);
-	}, 15_000);
+	}, 30_000);
 });

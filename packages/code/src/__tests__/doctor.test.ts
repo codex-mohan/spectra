@@ -95,7 +95,7 @@ describe('runDoctor', () => {
 		expect(result.hasWarnings).toBe(result.checks.some((check) => check.status === 'warning'));
 		expect(result.checks.find((check) => check.name === 'Configuration')?.status).toBe('pass');
 		expect(result.checks.find((check) => check.name === 'ripgrep')?.detail).not.toContain('faster');
-	});
+	}, 30_000);
 
 	it('does not create lazy cache directories during diagnostics', async () => {
 		const cacheDir = join(spectraHome, 'cache');
@@ -106,5 +106,5 @@ describe('runDoctor', () => {
 			status: 'pass',
 			detail: expect.stringContaining('created on first use'),
 		});
-	});
+	}, 30_000);
 });
