@@ -46,7 +46,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | 8 | Adaptive agent profiles (recursive refinement) | XL | blocked | 5, 7 |
 | 9.5 | First-run onboarding and setup | M | done | 5 |
 | 9.6 | Test reliability: ACP client and flaky suites | S | done | — |
-| 9 | Trust, distribution, and evidence | XL | planned | — |
+| 9 | Trust, distribution, and evidence | XL | in progress | — |
 
 Parallel lanes after Phase 1: {2, 3, 4, 5} are independent. Phase 6 needs 5 (permission/settings surface). Phase 7 needs 4 (job lifecycle) and 5 (settings contributions).
 
@@ -750,7 +750,9 @@ Carried from the earlier plan: classification (retryable vs permanent), replay-s
 
 ---
 
-## Phase 9 — Trust, distribution, and evidence (planned)
+## Phase 9 — Trust, distribution, and evidence (in progress)
+
+**Progress:** native Gemini and Vertex AI transports are implemented in `packages/ai/src/providers/google.ts`; remaining Phase 9 items are listed below.
 
 **Goal:** close the gaps that decide daily use. Promoted ahead of Phase 8 by user decision (2026-11-20).
 

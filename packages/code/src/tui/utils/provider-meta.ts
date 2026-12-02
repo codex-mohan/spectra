@@ -104,6 +104,11 @@ export const PROVIDER_META: Record<string, ProviderMeta> = {
 		popular: true,
 		apiKeyUrl: 'https://aistudio.google.com/apikey',
 	},
+	'google-vertex': {
+		name: 'Google Vertex',
+		desc: 'Gemini on Vertex AI (access token)',
+		popular: false,
+	},
 
 	// ── Standard providers ─────────────────────────────────────────────────────
 	'fireworks-ai': {

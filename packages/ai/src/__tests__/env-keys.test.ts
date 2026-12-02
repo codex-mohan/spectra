@@ -8,6 +8,10 @@ const managed = [
 	'FIREWORKS_API_KEY',
 	'FIREWORKS_AI_API_KEY',
 	'OLLAMA_API_KEY',
+	'GOOGLE_API_KEY',
+	'GEMINI_API_KEY',
+	'GOOGLE_VERTEX_ACCESS_TOKEN',
+	'GOOGLE_ACCESS_TOKEN',
 ];
 
 const previous = new Map(managed.map((name) => [name, process.env[name]]));
@@ -42,6 +46,14 @@ describe('provider environment keys', () => {
 	it('keeps the no-auth placeholder for local runtimes without a configured key', () => {
 		delete process.env.OLLAMA_API_KEY;
 		expect(getProviderEnvApiKey('ollama')).toBe('ollama-local');
+	});
+
+	it('prefers Gemini-specific Google keys and vertex access tokens', () => {
+		process.env.GOOGLE_API_KEY = 'google-key';
+		process.env.GEMINI_API_KEY = 'gemini-key';
+		expect(getProviderEnvApiKey('google')).toBe('gemini-key');
+		process.env.GOOGLE_VERTEX_ACCESS_TOKEN = 'vertex-token';
+		expect(getProviderEnvApiKey('google-vertex')).toBe('vertex-token');
 	});
 
 	it('returns undefined when no key is configured', () => {

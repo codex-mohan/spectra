@@ -13,6 +13,7 @@
   - `packages/ai/src/providers/openai-responses.ts` — Responses API transport.
   - `packages/ai/src/providers/openai-codex-responses.ts` — Codex Responses transport with OAuth token and account header.
   - `packages/ai/src/providers/openrouter.ts` — OpenRouter base URL plus live model discovery.
+  - `packages/ai/src/providers/google.ts` — native Gemini `streamGenerateContent` (API key) and Vertex AI (OAuth access token), with thinking parts, function calls, images and SSE usage.
   - `packages/ai/src/providers/shared.ts` — tool-result folding, surrogate sanitizing, streaming JSON parsing, `normalizeProviderError`.
 - Stream primitive: `packages/ai/src/event-stream.ts` — `EventStream<T,R>` queue + `result()` promise.
 
@@ -20,7 +21,7 @@
 
 - `registerProvider(provider)` writes into a module-level `Map<string, Provider>` keyed by `provider.name`; re-registering the same name overwrites it.
 - Lookups are alias-aware: `getProvider`, `getModels`, `discoverProviderModels`, and `stream` resolve canonical `openai` to `openai-responses` when `model.api === 'openai-responses'` and to `openai-completions` otherwise. A directly registered name always wins, and `listProviders()` still reports only registered ids so UI provider lists do not duplicate OpenAI.
-- `initProviders()` is called at the bottom of `register-builtins.ts`, so importing the package registers: `anthropic`, `openai-completions`, `openai-responses`, `openrouter`, `openai-codex`, and OpenAI-compatible wrappers for `groq`, `xai`, `deepseek`, `mistral`, `cerebras`, `google`, `fireworks-ai`, `togetherai`, `perplexity`, `cohere`, `novita-ai`, `moonshotai`, `chutes`, `minimax`, `huggingface`, `nvidia`, `zai`, `github-copilot`, `digitalocean`, `snowflake-cortex`, coding-plan variants, `opencode-go`/`opencode-zen`, and local runtimes (`ollama`, `lm-studio`, `llama-cpp`, `vllm`, `sglang`) whose base URLs come from `OLLAMA_BASE_URL` and friends.
+- `initProviders()` is called at the bottom of `register-builtins.ts`, so importing the package registers: `anthropic`, `openai-completions`, `openai-responses`, `openrouter`, `openai-codex`, and native `google` and `google-vertex` transports, and OpenAI-compatible wrappers for `groq`, `xai`, `deepseek`, `mistral`, `cerebras`, `fireworks-ai`, `togetherai`, `perplexity`, `cohere`, `novita-ai`, `moonshotai`, `chutes`, `minimax`, `huggingface`, `nvidia`, `zai`, `github-copilot`, `digitalocean`, `snowflake-cortex`, coding-plan variants, `opencode-go`/`opencode-zen`, and local runtimes (`ollama`, `lm-studio`, `llama-cpp`, `vllm`, `sglang`) whose base URLs come from `OLLAMA_BASE_URL` and friends.
 - Enabled by: the `provider` string on `Model`. There is no separate enable flag; a provider without a model is simply unused.
 - Permission profile: network. The registry performs no authorization of its own.
 
@@ -33,8 +34,8 @@
 | `options.apiKey` | `string` | no | Highest-priority credential; falls back to the transport's env lookup. |
 | `options.headers` | `Record<string,string>` | no | Merged over model headers where the transport supports it. |
 | `options.signal` | `AbortSignal` | no | Forwarded to the SDK request. |
-| `options.responseFormat` | `{ type: 'json_object' } \| { type: 'json_schema'; … }` | no | Native JSON constraint for OpenAI-family transports; ignored elsewhere. |
-| `options.maxTokens` / `temperature` / `thinkingEffort` | scalars | no | Transport-specific; Anthropic maps `low/medium/high/max` to thinking budgets. |
+| `options.responseFormat` | `{ type: 'json_object' } \| { type: 'json_schema'; … }` | no | Native JSON constraint for OpenAI-family transports and Gemini (`responseMimeType`/`responseJsonSchema`); ignored elsewhere. |
+| `options.maxTokens` / `temperature` / `thinkingEffort` | scalars | no | Transport-specific; Anthropic and Gemini map `low/medium/high/max` to thinking budgets. |
 | `DiscoveryContext` | `{ apiKey?, headers?, baseUrl? }` | no | Input to `discoverModels()`. |
 
 ## Outputs
@@ -51,7 +52,7 @@
 2. `registry.ts` resolves the provider for `model.provider` (canonical `openai` aliases to a transport using `model.api`); a miss throws `No provider registered for: <name>. Available: …`.
 3. The provider creates an `AssistantMessageEventStream`, then runs its transport asynchronously.
 4. Credential resolution is `options?.apiKey ?? getProviderEnvApiKey(model.provider)`. `providers/env-keys.ts` holds explicit irregular env names, derives `<PROVIDER>_API_KEY` for the rest, and covers the whole OpenAI family (`openai`, `openai-completions`, `openai-responses`) with `OPENAI_API_KEY`.
-5. Without a key the transport emits a synthetic `start` carrying a `stopReason: 'error'` message and an `error` event, then ends; it does not throw (`anthropic.ts:322-338`).
+5. Without a key the transport emits a synthetic `start` carrying a `stopReason: 'error'` message and an `error` event, then ends; it does not throw (`anthropic.ts:322-338`). Gemini resolves `options.apiKey` before `GEMINI_API_KEY`/`GOOGLE_API_KEY`; Vertex resolves `options.apiKey` before `GOOGLE_VERTEX_ACCESS_TOKEN`/`GOOGLE_ACCESS_TOKEN` and requires `GOOGLE_VERTEX_PROJECT` (location defaults to `us-central1`).
 6. Messages are lowered into the vendor shape (Anthropic blocks, Chat Completions messages, Responses input); tool results are folded to text and images are replayed in a follow-up user turn with `TOOL_RESULT_IMAGE_NOTE`.
 7. SDK deltas update the partial `AssistantMessage` in place and push `text_delta`/`thinking_delta`/`toolcall_delta`; `toolcall_end` carries the assembled `ToolCall`.
 8. On completion the transport computes usage cost via `calculateUsageCost`, pushes `done`/`error`, and `end()` settles the stream result.
@@ -83,7 +84,9 @@
 
 ## Limitations
 
-- Only the providers named in `getEnvApiKey` have environment fallbacks (`openai`, `openaiCodex`, `openrouter`, `groq`, `azure`, `cerebras`, `xai`, local runtimes, Anthropic). Wrapped vendors such as `deepseek` or `mistral` need `options.apiKey` from the caller.
+- Only the providers named in `getProviderEnvApiKey` have explicit environment fallbacks (`openai`, `openaiCodex`, `openrouter`, `google`/`GEMINI_API_KEY`, `google-vertex`, `groq`, `azure`, `cerebras`, `xai`, local runtimes, Anthropic). Wrapped vendors such as `deepseek` or `mistral` need `options.apiKey` from the caller.
+- Vertex AI reuses an operator-supplied access token; Spectra does not mint service-account or ADC tokens.
+- Gemini native streaming does not preserve thought signatures on text blocks (the shared content type only carries them on thinking and tool calls).
 - Local runtimes substitute fixed placeholder tokens (`ollama-local`, etc.) rather than reading a required secret.
 - `supportedMediaTypes` is declared metadata; the registry does not consult it when routing attachments.
 - `openai-codex` requires an OAuth access token in `options.apiKey` and the account id in `options.headers`; without them discovery returns a 401 failure.
@@ -96,6 +99,7 @@
 - `packages/ai/src/__tests__/discovery.test.ts`, `discovery-normalize.test.ts` — discovery outcomes and row normalization.
 - `packages/ai/src/__tests__/event-stream.test.ts` — event ordering and `result()` settlement.
 - `packages/ai/src/__tests__/provider-error.test.ts` — sanitization and classification of provider failures.
+- `packages/ai/src/__tests__/google.test.ts` — native Gemini request lowering, SSE text/thinking/tool-call streaming, usage, missing-key errors, discovery, and Vertex endpoint/auth.
 - `packages/ai/src/__tests__/pricing.test.ts` — usage cost calculation.
 
 ## Related

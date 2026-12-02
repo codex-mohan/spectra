@@ -28,6 +28,8 @@ const PROTOCOL_BY_PROVIDER: Record<string, string> = {
 	anthropic: 'anthropic-messages',
 	'openai-responses': 'openai-responses',
 	'openai-codex': 'openai-codex-responses',
+	google: 'google-generative-ai',
+	'google-vertex': 'google-vertex',
 };
 
 const DEFAULT_PROTOCOL = 'openai-chat';

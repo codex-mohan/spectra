@@ -13,6 +13,8 @@ const EXPLICIT_ENV_VARS: Record<string, readonly string[]> = {
 	'openai-responses': ['OPENAI_API_KEY'],
 	openaiCodex: ['OPENAI_API_KEY'],
 	openrouter: ['OPENROUTER_API_KEY'],
+	google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+	'google-vertex': ['GOOGLE_VERTEX_ACCESS_TOKEN', 'GOOGLE_ACCESS_TOKEN'],
 	groq: ['GROQ_API_KEY'],
 	azure: ['AZURE_OPENAI_API_KEY'],
 	cerebras: ['CEREBRAS_API_KEY'],

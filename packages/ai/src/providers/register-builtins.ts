@@ -6,6 +6,7 @@ import { createOpenAICompletionsProvider, type OpenAICompletionsOptions } from '
 import { createOpenAIResponsesProvider } from './openai-responses.js';
 import { createOpenAICodexResponsesProvider } from './openai-codex-responses.js';
 import { createOpenRouterProvider } from './openrouter.js';
+import { createGoogleProvider, createGoogleVertexProvider } from './google.js';
 import { getProviderModels } from '../models.js';
 import type { Model, Context } from '../types.js';
 import { AssistantMessageEventStream } from '../event-stream.js';
@@ -77,7 +78,8 @@ export function initProviders(): void {
 	registerProvider(wrapOpenAIProvider('deepseek', 'https://api.deepseek.com/v1'));
 	registerProvider(wrapOpenAIProvider('mistral', 'https://api.mistral.ai/v1'));
 	registerProvider(wrapOpenAIProvider('cerebras', 'https://api.cerebras.ai/v1'));
-	registerProvider(wrapOpenAIProvider('google', 'https://generativelanguage.googleapis.com/v1beta/openai'));
+	registerProvider(createGoogleProvider());
+	registerProvider(createGoogleVertexProvider());
 	registerProvider(createOpenAICodexResponsesProvider());
 	registerProvider(wrapOpenAIProvider('fireworks-ai', 'https://api.fireworks.ai/inference/v1'));
 	registerProvider(wrapOpenAIProvider('togetherai', 'https://api.together.xyz/v1'));

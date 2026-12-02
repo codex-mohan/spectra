@@ -20,6 +20,11 @@ describe('resolveModel', () => {
 		expect(model.api).toBe('openai-chat');
 	});
 
+	it('selects the native Google and Vertex protocols', () => {
+		expect(resolveModel('google/gemini-3.1-pro-preview').api).toBe('google-generative-ai');
+		expect(resolveModel('google-vertex/gemini-3.1-pro-preview').api).toBe('google-vertex');
+	});
+
 	it('keeps the provider prefix out of ids that contain slashes', () => {
 		const model = resolveModel('openrouter/anthropic/claude-3.5-sonnet');
 		expect(model.provider).toBe('openrouter');
