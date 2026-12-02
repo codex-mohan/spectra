@@ -6,8 +6,9 @@
 
 - Entry: `packages/code/src/services/onboarding.ts` — version gate, usable-setup detection, environment provider detection, config writes.
 - UI: `packages/code/src/tui/ui/onboarding-dialog.tsx` — welcome, approvals, symbols, and done dialogs.
+- Provider flow: `packages/code/src/tui/ui/provider-connect-flow.tsx` — shared provider/model state machine with Setup n/5 titles and one-step Escape; `provider-connect-state.ts` owns the back/step rules; `provider-dialog.tsx` is the standalone wrapper.
 - Wiring: `packages/code/src/tui/app.tsx` — step flow, provider/model reuse, completion; `packages/code/src/tui/index.tsx` — launch gate and glyph initialization; `packages/code/src/cli.ts` — `onboarding` command and `--no-onboarding`.
-- Collaborators: `provider-dialog.tsx`, `model-switcher.tsx` (existing connect/select flows), `nerd-font.ts` (glyph preference), `config.ts` (global config shape).
+- Collaborators: `model-switcher.tsx`, `nerd-font.ts` (glyph preference), `config.ts` (global config shape).
 
 ## Registration / gating
 
@@ -37,7 +38,7 @@
 
 1. Launch resolves the gate; fresh installs open the welcome step with Unicode symbols.
 2. Welcome offers an environment provider, keep-current, connect-provider, or skip.
-3. Provider step reuses the provider dialog; selecting a model advances to approvals.
+3. Steps 2 and 3 use the shared provider connect flow with Setup 2/5 and Setup 3/5 titles; Escape walks back one step and returns to Welcome from the provider list. Selecting a model advances to approvals.
 4. Approvals writes `tools.approvalMode`.
 5. Symbols writes `ui.glyphs`, applies it to the running UI, and advances.
 6. Done stamps `onboarding.version` and returns home.
@@ -67,11 +68,12 @@
 
 ## Limitations
 
-- The wizard currently chains existing dialogs rather than one continuous full-screen shell; a shared provider flow extraction is tracked in `PHASES.md` Phase 9.5.
+- Provider and model remain separate screens owned by the shared flow; they are not a single scrolling form.
 - Theme/glyph beyond Unicode/Nerd, MCP, web search, and skills setup are not part of onboarding.
 - Nerd Font coverage cannot be detected programmatically; the symbols step relies on the user's preview.
 
 ## Tests
 
 - `packages/code/src/__tests__/onboarding.test.ts` — gate matrix, migration stamping, config persistence, environment detection.
+- `packages/code/src/__tests__/onboarding-dialogs.test.tsx` — welcome/approvals/symbols/done selection and Escape/back semantics, plus provider-flow step numbering and back rules.
 - `packages/code/src/__tests__/nerd-font.test.ts` — glyph precedence and environment overrides.

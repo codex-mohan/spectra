@@ -19,7 +19,7 @@ import { SessionManager } from '../services/session-manager.js';
 import { SnapshotManager } from '../services/snapshot-manager.js';
 import { PromptHistoryService } from '../services/prompt-history.js';
 import type { Message } from '@mohanscodex/spectra-ai';
-import { ProviderDialog } from './ui/provider-dialog.js';
+import { ProviderConnectFlow } from './ui/provider-connect-flow.js';
 import { SessionList } from './ui/session-list.js';
 import { ModelSwitcher } from './ui/model-switcher.js';
 import { ManageProvidersDialog } from './ui/manage-providers-dialog.js';
@@ -1283,7 +1283,9 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 				/>
 			)}
 			{dialogStep?.type === 'provider' && (
-				<ProviderDialog
+				<ProviderConnectFlow
+					onboarding={onboardingActive}
+					onBack={() => setDialogStep({ type: 'onboarding-welcome' })}
 					termWidth={termWidth}
 					termHeight={termHeight}
 					keyHandlerRef={dialogKeyHandler}

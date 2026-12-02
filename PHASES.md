@@ -44,7 +44,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | 6 | Browser automation | L | done | 5 |
 | 7 | Plugin system | XL | done (MVP) | 4, 5 |
 | 8 | Adaptive agent profiles (recursive refinement) | XL | blocked | 5, 7 |
-| 9.5 | First-run onboarding and setup | M | in progress | 5 |
+| 9.5 | First-run onboarding and setup | M | done | 5 |
 | 9.6 | Test reliability: ACP client and flaky suites | S | done | — |
 | 9 | Trust, distribution, and evidence | XL | planned | — |
 
@@ -698,7 +698,7 @@ Carried from the earlier plan: classification (retryable vs permanent), replay-s
 
 ---
 
-## Phase 9.5 — First-run onboarding and setup (in progress)
+## Phase 9.5 — First-run onboarding and setup (done)
 
 **Goal:** a fresh install reaches a working provider/model without reading docs, and `/onboarding` can revisit setup later.
 
@@ -713,12 +713,12 @@ Carried from the earlier plan: classification (retryable vs permanent), replay-s
 - Glyph handling: preview-based Unicode/Nerd choice; env overrides (`SPECTRA_NERD_FONT`, `NO_NERD_FONT`) win over config; new installs default to Unicode, legacy users keep the previous default.
 - Environment shortcut: a detected provider key skips the key-entry step and selects a model from that provider.
 
-**Remaining work**
+**Delivered**
 
-1. Extract `ProviderDialog` into a shared `provider-connect-flow` so the wizard owns one continuous frame instead of chaining existing dialogs.
-2. Add component-level tests for the welcome/approvals/symbols/done interactions and their escape/back semantics.
-3. Add the onboarding feature page (`docs/features/onboarding.md`) and index row.
-4. Verify a fresh-profile manual run on Windows and a non-TTY launch.
+1. `ProviderDialog` is now a thin wrapper over `provider-connect-flow.tsx`. The flow owns provider, OAuth, Snowflake, API-key, and model steps; onboarding titles read Setup 2/5 and Setup 3/5, and Escape walks back one step before returning to Welcome. `provider-connect-state.ts` holds the testable back/step rules.
+2. `onboarding-dialogs.test.tsx` covers welcome selection, approvals, symbols, done, Escape/back, and flow step numbering.
+3. `docs/features/onboarding.md` and the feature index row are in place.
+4. Manual Windows verification: a fresh `SPECTRA_HOME` opened Setup 1/5; Connect showed Setup 2/5; Escape returned to Welcome; skip stamped `onboarding.version: 1`; relaunch did not reopen the wizard; non-TTY `spectra onboarding` printed the guidance and exited 1.
 
 **Verification**
 
