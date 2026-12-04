@@ -1,0 +1,222 @@
+[
+  {
+    "name": "SWAP replaces one line",
+    "files": { "a.ts": "alpha\nbeta\ngamma\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+BETA",
+    "expect": {
+      "sections": [{ "op": "update", "after": "alpha\nBETA\ngamma\n", "firstChangedLine": 2 }],
+      "files": { "a.ts": "alpha\nBETA\ngamma\n" }
+    }
+  },
+  {
+    "name": "SWAP replaces a range",
+    "files": { "a.ts": "one\ntwo\nthree\nfour\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 2.=3:\n+TWO\n+THREE",
+    "expect": {
+      "sections": [{ "op": "update", "after": "one\nTWO\nTHREE\nfour\n" }],
+      "files": { "a.ts": "one\nTWO\nTHREE\nfour\n" }
+    }
+  },
+  {
+    "name": "DEL removes a single line",
+    "files": { "a.ts": "one\ntwo\nthree\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nDEL 2",
+    "expect": {
+      "sections": [{ "op": "update", "after": "one\nthree\n" }],
+      "files": { "a.ts": "one\nthree\n" }
+    }
+  },
+  {
+    "name": "DEL removes a range",
+    "files": { "a.ts": "one\ntwo\nthree\nfour\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nDEL 2.=3",
+    "expect": {
+      "sections": [{ "op": "update", "after": "one\nfour\n" }],
+      "files": { "a.ts": "one\nfour\n" }
+    }
+  },
+  {
+    "name": "insert before, after, head and tail in one file",
+    "files": { "a.ts": "one\ntwo\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nINS.HEAD:\n+head\nINS.PRE 1:\n+before\nINS.POST 1:\n+after\nINS.TAIL:\n+tail",
+    "expect": {
+      "sections": [{ "op": "update", "after": "head\nbefore\none\nafter\ntwo\ntail\n" }],
+      "files": { "a.ts": "head\nbefore\none\nafter\ntwo\ntail\n" }
+    }
+  },
+  {
+    "name": "same-path sections merge into one batch with original anchors",
+    "files": { "a.ts": "one\ntwo\nthree\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 1.=1:\n+ONE\n[a.ts#TAG]\nSWAP 3.=3:\n+THREE",
+    "expect": {
+      "sections": [{ "op": "update", "after": "ONE\ntwo\nTHREE\n" }],
+      "files": { "a.ts": "ONE\ntwo\nTHREE\n" }
+    }
+  },
+  {
+    "name": "single-section no-op reports noop and writes nothing",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 1.=1:\n+one",
+    "expect": {
+      "sections": [{ "op": "noop", "after": "one\n" }],
+      "files": { "a.ts": "one\n" }
+    }
+  },
+  {
+    "name": "REM deletes the file",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nREM",
+    "expect": {
+      "sections": [{ "op": "delete" }],
+      "files": { "a.ts": null }
+    }
+  },
+  {
+    "name": "MV moves the file",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nMV b.ts",
+    "expect": {
+      "sections": [{ "op": "update", "moveDest": "b.ts" }],
+      "files": { "a.ts": null, "b.ts": "one\n" }
+    }
+  },
+  {
+    "name": "MV with a line edit moves edited content",
+    "files": { "a.ts": "one\ntwo\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+TWO\nMV b.ts",
+    "expect": {
+      "sections": [{ "op": "update", "moveDest": "b.ts" }],
+      "files": { "a.ts": null, "b.ts": "one\nTWO\n" }
+    }
+  },
+  {
+    "name": "stale tag is rejected without writing",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "tag": { "path": "a.ts", "text": "different\n" },
+    "patch": "[a.ts#TAG]\nSWAP 1.=1:\n+ONE",
+    "expect": {
+      "error": "file changed between read and edit",
+      "files": { "a.ts": "one\n" }
+    }
+  },
+  {
+    "name": "unknown tag is rejected",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#0000]\nSWAP 1.=1:\n+ONE",
+    "expect": {
+      "error": "not from this session",
+      "files": { "a.ts": "one\n" }
+    }
+  },
+  {
+    "name": "out-of-range anchor is rejected",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts" }],
+    "patch": "[a.ts#TAG]\nSWAP 9.=9:\n+nine",
+    "expect": {
+      "error": "does not exist",
+      "files": { "a.ts": "one\n" }
+    }
+  },
+  {
+    "name": "seen-line guard rejects a line the read never displayed",
+    "files": { "a.ts": "one\ntwo\n" },
+    "reads": [{ "path": "a.ts", "lines": "1-1" }],
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+TWO",
+    "expect": {
+      "error": "never displayed",
+      "files": { "a.ts": "one\ntwo\n" }
+    }
+  },
+  {
+    "name": "a full read allows editing any line",
+    "files": { "a.ts": "one\ntwo\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+TWO",
+    "expect": {
+      "sections": [{ "op": "update", "after": "one\nTWO\n" }],
+      "files": { "a.ts": "one\nTWO\n" }
+    }
+  },
+  {
+    "name": "missing section tag is rejected",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts]\nSWAP 1.=1:\n+ONE",
+    "expect": { "error": "Missing hashline snapshot tag", "files": { "a.ts": "one\n" } }
+  },
+  {
+    "name": "INS without a body is rejected",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nINS.HEAD:",
+    "expect": { "error": "needs at least one", "files": { "a.ts": "one\n" } }
+  },
+  {
+    "name": "DEL with a body is rejected",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nDEL 1\n+one",
+    "expect": { "error": "does not take body rows", "files": { "a.ts": "one\n" } }
+  },
+  {
+    "name": "bare body row is auto-prefixed with a warning",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 1.=1:\n+ONE",
+    "expect": {
+      "sections": [{ "op": "update", "after": "ONE\n" }],
+      "files": { "a.ts": "ONE\n" }
+    }
+  },
+  {
+    "name": "envelope markers are consumed",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "*** Begin Patch\n[a.ts#TAG]\nSWAP 1.=1:\n+ONE\n*** End Patch",
+    "expect": {
+      "sections": [{ "op": "update", "after": "ONE\n" }],
+      "files": { "a.ts": "ONE\n" }
+    }
+  },
+  {
+    "name": "unique basename and tag recover a mistyped path",
+    "files": { "src/actual.ts": "one\ntwo\n" },
+    "reads": [{ "path": "src/actual.ts", "lines": "all" }],
+    "patch": "[actual.ts#TAG]\nSWAP 2.=2:\n+TWO",
+    "expect": {
+      "sections": [{ "op": "update", "after": "one\nTWO\n", "warningsInclude": ["matched its filename"] }],
+      "files": { "src/actual.ts": "one\nTWO\n" }
+    }
+  },
+  {
+    "name": "ambiguous basename and tag decline recovery",
+    "files": { "a/one.ts": "same\n", "b/one.ts": "same\n" },
+    "reads": [
+      { "path": "a/one.ts", "lines": "all" },
+      { "path": "b/one.ts", "lines": "all" }
+    ],
+    "patch": "[one.ts#TAG]\nSWAP 1.=1:\n+SAME",
+    "expect": { "error": "File not found", "files": { "a/one.ts": "same\n", "b/one.ts": "same\n" } }
+  },
+  {
+    "name": "denied tag-path recovery refuses the redirect",
+    "files": { "src/actual.ts": "one\n" },
+    "reads": [{ "path": "src/actual.ts", "lines": "all" }],
+    "denyTagRecovery": true,
+    "patch": "[actual.ts#TAG]\nSWAP 1.=1:\n+ONE",
+    "expect": { "error": "File not found", "files": { "src/actual.ts": "one\n" } }
+  }
+]

@@ -260,6 +260,7 @@ export class Executor {
 	#handleLiteralPayload(text: string, lineNum: number): void {
 		const pending = this.#pending;
 		if (!pending) {
+			if (this.#fileOp?.kind === "rem") throw new Error(`line ${lineNum}: ${REM_TAKES_NO_BODY}`);
 			if (this.#fileOp !== undefined) throw new Error(`line ${lineNum}: ${MOVE_TAKES_NO_BODY}`);
 			throw new Error(
 				`line ${lineNum}: payload line has no preceding hunk header. ` +

@@ -1,0 +1,35 @@
+[
+  {
+    "name": "external drift recovers against the tagged snapshot",
+    "files": { "a.ts": "a\nb\nC\n" },
+    "reads": [{ "path": "a.ts", "text": "a\nb\n", "lines": "all" }],
+    "tag": { "path": "a.ts", "text": "a\nb\n" },
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+X",
+    "expect": {
+      "sections": [{ "op": "update", "after": "a\nX\nC\n", "warningsInclude": ["previous read snapshot"] }],
+      "files": { "a.ts": "a\nX\nC\n" }
+    }
+  },
+  {
+    "name": "line remap follows one consistent offset",
+    "files": { "a.ts": "new\na\nb\nc\n" },
+    "reads": [{ "path": "a.ts", "text": "a\nb\nc\n", "lines": "all" }],
+    "tag": { "path": "a.ts", "text": "a\nb\nc\n" },
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+B",
+    "expect": {
+      "sections": [{ "op": "update", "after": "new\na\nB\nc\n", "warningsInclude": ["previous read snapshot"] }],
+      "files": { "a.ts": "new\na\nB\nc\n" }
+    }
+  },
+  {
+    "name": "an unrecoverable conflict is rejected without writing",
+    "files": { "a.ts": "a\nX\n" },
+    "reads": [{ "path": "a.ts", "text": "a\nb\n", "lines": "all" }],
+    "tag": { "path": "a.ts", "text": "a\nb\n" },
+    "patch": "[a.ts#TAG]\nDEL 2",
+    "expect": {
+      "error": "changed between read and edit",
+      "files": { "a.ts": "a\nX\n" }
+    }
+  }
+]

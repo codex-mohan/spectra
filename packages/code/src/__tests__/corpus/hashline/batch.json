@@ -1,0 +1,16 @@
+[
+  {
+    "name": "a mid-batch write failure reports the partial result",
+    "files": { "a.ts": "one\n", "b.ts": "two\n" },
+    "reads": [
+      { "path": "a.ts", "lines": "all" },
+      { "path": "b.ts", "lines": "all" }
+    ],
+    "failWrites": ["b.ts"],
+    "patch": "[a.ts#TAG:a.ts]\nSWAP 1.=1:\n+ONE\n[b.ts#TAG:b.ts]\nSWAP 1.=1:\n+TWO",
+    "expect": {
+      "error": "simulated write failure: b.ts",
+      "files": { "a.ts": "ONE\n", "b.ts": "two\n" }
+    }
+  }
+]

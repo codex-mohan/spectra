@@ -1,0 +1,26 @@
+[
+  {
+    "name": "INS.POST slides outward past closing lines when the body is shallower",
+    "files": {
+      "a.ts": "function f() {\n  if (x) {\n    a();\n  }\n}\nnext();\n"
+    },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nINS.POST 3:\n+  b();",
+    "expect": {
+      "sections": [{ "op": "update", "warningsInclude": ["landing moved past"] }],
+      "files": {
+        "a.ts": "function f() {\n  if (x) {\n    a();\n  }\n  b();\n}\nnext();\n"
+      }
+    }
+  },
+  {
+    "name": "SWAP repeating an unchanged boundary line is repaired",
+    "files": { "a.ts": "one\ntwo\nthree\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+two\n+TWO",
+    "expect": {
+      "sections": [{ "op": "update" }],
+      "files": { "a.ts": "one\ntwo\nTWO\nthree\n" }
+    }
+  }
+]

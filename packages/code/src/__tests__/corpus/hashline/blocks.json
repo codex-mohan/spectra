@@ -1,0 +1,78 @@
+[
+  {
+    "name": "SWAP.BLK replaces a resolved block",
+    "files": {
+      "a.ts": "function f() {\n  one();\n  two();\n}\nnext();\n"
+    },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "blockSpans": { "a.ts": { "1": [1, 4] } },
+    "patch": "[a.ts#TAG]\nSWAP.BLK 1:\n+function g() {\n+  three();\n+}",
+    "expect": {
+      "sections": [
+        {
+          "op": "update",
+          "after": "function g() {\n  three();\n}\nnext();\n",
+          "blockResolutions": [{ "anchorLine": 1, "start": 1, "end": 4, "op": "replace" }]
+        }
+      ],
+      "files": {
+        "a.ts": "function g() {\n  three();\n}\nnext();\n"
+      }
+    }
+  },
+  {
+    "name": "DEL.BLK deletes a resolved block",
+    "files": {
+      "a.ts": "function f() {\n  one();\n}\nnext();\n"
+    },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "blockSpans": { "a.ts": { "1": [1, 3] } },
+    "patch": "[a.ts#TAG]\nDEL.BLK 1",
+    "expect": {
+      "sections": [
+        {
+          "op": "update",
+          "after": "next();\n",
+          "blockResolutions": [{ "anchorLine": 1, "start": 1, "end": 3, "op": "delete" }]
+        }
+      ],
+      "files": { "a.ts": "next();\n" }
+    }
+  },
+  {
+    "name": "INS.BLK.POST slides inside a block when the body is deeper",
+    "files": {
+      "a.ts": "function f() {\n  if (x) {\n    a();\n  }\n}\nnext();\n"
+    },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "blockSpans": { "a.ts": { "1": [1, 5] } },
+    "patch": "[a.ts#TAG]\nINS.BLK.POST 1:\n+  b();",
+    "expect": {
+      "sections": [
+        {
+          "op": "update",
+          "warningsInclude": ["placed inside the block"],
+          "blockResolutions": [{ "anchorLine": 1, "start": 1, "end": 5, "op": "insert_after" }]
+        }
+      ],
+      "files": {
+        "a.ts": "function f() {\n  if (x) {\n    a();\n  }\n  b();\n}\nnext();\n"
+      }
+    }
+  },
+  {
+    "name": "an unresolved block reports the resolver error",
+    "files": { "a.ts": "function f() {\n  one();\n}\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "blockSpans": { "a.ts": {} },
+    "patch": "[a.ts#TAG]\nSWAP.BLK 1:\n+function g() {}",
+    "expect": { "error": "block", "files": { "a.ts": "function f() {\n  one();\n}\n" } }
+  },
+  {
+    "name": "a block op without a resolver is rejected",
+    "files": { "a.ts": "function f() {\n  one();\n}\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP.BLK 1:\n+function g() {}",
+    "expect": { "error": "no block resolver", "files": { "a.ts": "function f() {\n  one();\n}\n" } }
+  }
+]

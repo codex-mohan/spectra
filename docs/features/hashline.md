@@ -103,10 +103,19 @@ Recovery warnings: `RECOVERY_EXTERNAL_WARNING`, `RECOVERY_SESSION_CHAIN_WARNING`
 - `INS.POST` landing can be silently corrected outward or inward when body indentation implies a different depth; the move is reported as a warning but the patch still applies.
 - There is no rollback for a mid-batch write failure, and no dry-run through the tool (only the internal `preflight` API).
 - Binary files are handled as UTF-8 text.
+- The regression corpus pins current behavior, including heuristic repairs and recovery warnings. Intentional behavior changes must update the corresponding case.
 
 ## Tests
 
-- No dedicated hashline test file exists under `packages/code/src/__tests__/`.
+- `packages/code/src/__tests__/hashline-corpus.test.ts` — table-driven regression corpus. Each case supplies files, read provenance, an optional stale tag, block spans, write failures, and the exact expected files/result/error.
+- `packages/code/src/__tests__/corpus/hashline/` — committed cases:
+  - `core.json`: SWAP/DEL/INS forms, same-path merging, no-op, REM, MV, stale and unknown tags, bounds, seen-line guard, missing tag, empty bodies, envelopes, path recovery (including ambiguity and denial).
+  - `text.json`: CRLF, BOM, missing trailing newline, empty file, Unicode, trailing whitespace, last line, `-` rows, bare rows, stray dot, REM/MV bodies, batch no-op.
+  - `repairs.json`: `INS.POST` landing shift and repeated boundary rows.
+  - `blocks.json`: resolved replace/delete/insert-after, unresolved block, missing resolver.
+  - `recovery.json`: external drift, shifted-line recovery, unrecoverable conflict.
+  - `batch.json`: mid-batch write failure and partial result.
+- The corpus also runs one case through `NodeFilesystem` to prove BOM/CRLF persistence on disk.
 - `packages/code/src/__tests__/edit-match.test.ts` (`edit: hashline snapshots`) covers the end-to-end path: `read` mints `[path#TAG]` and `SWAP 1.=1:` applies the replacement under that tag.
 
 ## Related

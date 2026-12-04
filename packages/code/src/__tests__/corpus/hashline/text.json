@@ -1,0 +1,127 @@
+[
+  {
+    "name": "CRLF line endings are preserved",
+    "files": { "a.ts": "one\r\ntwo\r\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+TWO",
+    "expect": {
+      "sections": [{ "op": "update", "after": "one\nTWO\n" }],
+      "files": { "a.ts": "one\r\nTWO\r\n" }
+    }
+  },
+  {
+    "name": "UTF-8 BOM is preserved",
+    "files": { "a.ts": "\uFEFFone\ntwo\n" },
+    "reads": [{ "path": "a.ts", "text": "one\ntwo\n", "lines": "all" }],
+    "tag": { "path": "a.ts", "text": "one\ntwo\n" },
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+TWO",
+    "expect": {
+      "sections": [{ "op": "update", "after": "one\nTWO\n" }],
+      "files": { "a.ts": "\uFEFFone\nTWO\n" }
+    }
+  },
+  {
+    "name": "a file without a trailing newline keeps that shape",
+    "files": { "a.ts": "one\ntwo" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+TWO",
+    "expect": {
+      "sections": [{ "op": "update", "after": "one\nTWO" }],
+      "files": { "a.ts": "one\nTWO" }
+    }
+  },
+  {
+    "name": "inserting into an empty file",
+    "files": { "a.ts": "" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nINS.HEAD:\n+first",
+    "expect": {
+      "sections": [{ "op": "update", "after": "first" }],
+      "files": { "a.ts": "first" }
+    }
+  },
+  {
+    "name": "Unicode text survives byte-for-byte",
+    "files": { "a.ts": "héllo\n世界\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+世界!",
+    "expect": {
+      "sections": [{ "op": "update", "after": "héllo\n世界!\n" }],
+      "files": { "a.ts": "héllo\n世界!\n" }
+    }
+  },
+  {
+    "name": "trailing tabs and spaces are hash-normalized but preserved",
+    "files": { "a.ts": "one\t  \ntwo\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 2.=2:\n+TWO",
+    "expect": {
+      "sections": [{ "op": "update", "after": "one\t  \nTWO\n" }],
+      "files": { "a.ts": "one\t  \nTWO\n" }
+    }
+  },
+  {
+    "name": "editing the last line without a trailing newline",
+    "files": { "a.ts": "one\ntwo\nthree" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 3.=3:\n+THREE",
+    "expect": {
+      "sections": [{ "op": "update", "after": "one\ntwo\nTHREE" }],
+      "files": { "a.ts": "one\ntwo\nTHREE" }
+    }
+  },
+  {
+    "name": "minus rows are rejected",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 1.=1:\n-ONE",
+    "expect": { "error": "`-` rows are not valid", "files": { "a.ts": "one\n" } }
+  },
+  {
+    "name": "bare body rows are auto-prefixed with a warning",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 1.=1:\nONE",
+    "expect": {
+      "sections": [{ "op": "update", "after": "ONE\n", "warningsInclude": ["Auto-prefixed bare body row"] }],
+      "files": { "a.ts": "ONE\n" }
+    }
+  },
+  {
+    "name": "a stray dot before the header colon is tolerated",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nSWAP 1.=1.:\n+ONE",
+    "expect": {
+      "sections": [{ "op": "update", "after": "ONE\n" }],
+      "files": { "a.ts": "ONE\n" }
+    }
+  },
+  {
+    "name": "REM with a body is rejected",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nREM\n+one",
+    "expect": { "error": "takes no body rows", "files": { "a.ts": "one\n" } }
+  },
+  {
+    "name": "MV with a body is rejected",
+    "files": { "a.ts": "one\n" },
+    "reads": [{ "path": "a.ts", "lines": "all" }],
+    "patch": "[a.ts#TAG]\nMV b.ts\n+one",
+    "expect": { "error": "does not take body rows", "files": { "a.ts": "one\n" } }
+  },
+  {
+    "name": "multi-section no-op aborts the batch",
+    "files": { "a.ts": "one\n", "b.ts": "two\n" },
+    "reads": [
+      { "path": "a.ts", "lines": "all" },
+      { "path": "b.ts", "lines": "all" }
+    ],
+    "patch": "[a.ts#TAG]\nSWAP 1.=1:\n+ONE\n[b.ts#TAG:b.ts]\nSWAP 1.=1:\n+two",
+    "expect": {
+      "error": "resulted in no changes",
+      "files": { "a.ts": "one\n", "b.ts": "two\n" }
+    }
+  }
+]
