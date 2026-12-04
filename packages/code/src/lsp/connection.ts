@@ -11,6 +11,7 @@ interface Pending {
 export interface ConnectionHandlers {
 	onNotification: (method: string, params: unknown) => void;
 	onRequest: (method: string, params: unknown) => Promise<unknown> | unknown;
+	onClose?: (error: Error) => void;
 }
 
 export interface RpcConnection {
@@ -74,6 +75,7 @@ abstract class BaseConnection implements RpcConnection {
 		this.disposed = true;
 		for (const id of [...this.pending.keys()]) this.settle(id, error);
 		this.disposeTransport();
+		this.handlers.onClose?.(error);
 	}
 
 	protected feed(message: JsonRpcMessage): void {

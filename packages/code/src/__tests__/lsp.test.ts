@@ -142,6 +142,97 @@ describe('lsp navigation', () => {
 	});
 });
 
+
+describe('lsp readiness', { timeout: 30_000 }, () => {
+	async function clientFor(name: string, text: string) {
+		const target = join(dir, 'src', name);
+		writeFileSync(target, text);
+		const managed = await manager.ensureClient(target);
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		return { target, client: managed.client };
+	}
+
+	it('waits for the server progress to end instead of a fixed cold sleep', async () => {
+		const { client } = await clientFor('progress.ts', 'PROGRESS content\n');
+		expect(client.readiness().state).toBe('indexing');
+		expect(client.readiness().progress[0]).toMatchObject({ title: 'Indexing', percentage: 0 });
+		const started = Date.now();
+		const ready = await client.waitForReady({ timeoutMs: 5000 });
+		const elapsed = Date.now() - started;
+		expect(ready).toMatchObject({ ready: true, degraded: false });
+		expect(elapsed).toBeGreaterThanOrEqual(250);
+		expect(elapsed).toBeLessThan(2000);
+		expect(client.readiness().state).toBe('ready');
+	});
+
+	it('reports progress from lsp status', async () => {
+		await clientFor('status-progress.ts', 'PROGRESS content\n');
+		const status = manager.status().find((entry) => entry.running && entry.server === 'typescript');
+		expect(status?.state).toBe('indexing');
+		expect(status?.progress?.[0]?.title).toBe('Indexing');
+	});
+
+	it('degrades when progress never ends', async () => {
+		const { client } = await clientFor('stuck.ts', 'STUCK content\n');
+		const started = Date.now();
+		const ready = await client.waitForReady({ timeoutMs: 150 });
+		expect(ready).toMatchObject({ ready: false, degraded: true, reason: 'indexing deadline' });
+		expect(Date.now() - started).toBeLessThan(1500);
+		expect(client.readiness().state).toBe('indexing');
+	});
+
+	it('does not block on a long-lived non-indexing token', async () => {
+		const { client } = await clientFor('watching.ts', 'WATCHING content\n');
+		expect(client.readiness()).toMatchObject({ state: 'ready' });
+		expect(client.readiness().progress[0]).toMatchObject({ title: 'Watching files', blocking: false });
+		expect(await client.waitForReady({ timeoutMs: 100 })).toMatchObject({ ready: true, degraded: false });
+	});
+
+	it('proceeds immediately for servers that report no progress', async () => {
+		const { client } = await clientFor('slow.ts', 'SLOW content\n');
+		expect(client.readiness().state).toBe('ready');
+		expect(await client.waitForReady({ timeoutMs: 5000 })).toMatchObject({ ready: true, degraded: false, waitedMs: 0 });
+	});
+
+	it('gates diagnostics on indexing progress', async () => {
+		const push = new LspManager({
+			enabled: true,
+			requestTimeout: 5000,
+			diagnostics: { waitMs: 50, pull: false },
+			servers: {
+				typescript: {
+					command: process.execPath,
+					args: [fixture],
+					filetypes: ['.ts'],
+					rootMarkers: ['package.json'],
+					languageId: 'typescript',
+				},
+			},
+		}, dir);
+		const target = join(dir, 'src', 'gated.ts');
+		writeFileSync(target, 'PROGRESS content\n');
+		try {
+			const started = Date.now();
+			const result = await push.diagnostics(target);
+			const elapsed = Date.now() - started;
+			expect(result.diagnostics.map((entry) => entry.message)).toContain('Pushed warning');
+			expect(result.readiness?.ready).toBe(true);
+			expect(elapsed).toBeGreaterThanOrEqual(100);
+			expect(elapsed).toBeLessThan(2000);
+		} finally {
+			await push.shutdownAll();
+		}
+	});
+
+	it('gates workspace symbols on indexing progress', async () => {
+		const { target } = await clientFor('symbols.ts', 'PROGRESS content\n');
+		const started = Date.now();
+		const result = await manager.request(target, 'workspace/symbol', { query: 'bar' });
+		expect(result.readiness).toMatchObject({ ready: true, degraded: false });
+		expect(Date.now() - started).toBeGreaterThanOrEqual(100);
+	});
+});
+
 describe('lsp diagnostics', { timeout: 30_000 }, () => {
 	it('prefers pull diagnostics', async () => {
 		const result = await runDiagnosticsAction(context({ action: 'diagnostics', file }));

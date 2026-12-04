@@ -10,12 +10,19 @@ export async function runStatusAction(context: ActionContext): Promise<ActionRes
 		? 'No LSP servers configured for this workspace.'
 		: servers
 			.map((server) => {
-				const state = server.running
-					? 'running'
-					: server.error
-						? `failed: ${server.error}`
+				const progress = server.progress?.find((entry) => entry.title) ?? server.progress?.[0];
+				const detail = progress
+					? `${progress.title}${progress.percentage !== undefined ? ` ${Math.round(progress.percentage)}%` : ''}${progress.message ? ` · ${progress.message}` : ''}`
+					: '';
+				const state = server.error
+					? `failed: ${server.error}`
+					: server.running
+						? 'running'
 						: 'configured, not started';
-				return `${server.server}  ${server.root}  (${state})`;
+				const readiness = server.running && server.state && server.state !== 'ready'
+					? `  ${server.state}${detail ? ` · ${detail}` : ''}`
+					: '';
+				return `${server.server}  ${server.root}  (${state})${readiness}`;
 			})
 			.join('\n');
 	return { text, details: { action: 'status', success: true, servers } };

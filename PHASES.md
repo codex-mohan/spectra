@@ -752,7 +752,7 @@ Carried from the earlier plan: classification (retryable vs permanent), replay-s
 
 ## Phase 9 — Trust, distribution, and evidence (in progress)
 
-**Progress:** native Gemini and Vertex AI transports are implemented in `packages/ai/src/providers/google.ts`; remaining Phase 9 items are listed below.
+**Progress:** native Gemini and Vertex AI transports are implemented in `packages/ai/src/providers/google.ts`; LSP readiness now follows `$/progress` instead of fixed cold-start timers. Remaining Phase 9 items are listed below.
 
 **Goal:** close the gaps that decide daily use. Promoted ahead of Phase 8 by user decision (2026-11-20).
 

@@ -12,6 +12,27 @@ function location(uri, line = 0, character = 0) {
 	return { uri, range: { start: { line, character }, end: { line, character: character + 3 } } };
 }
 
+function progress(uri, text) {
+	const value = String(text);
+	const token = `index-${uri}`;
+	if (value.includes('PROGRESS')) {
+		send({ jsonrpc: '2.0', id: 900, method: 'window/workDoneProgress/create', params: { token } });
+		send({ jsonrpc: '2.0', method: '$/progress', params: { token, value: { kind: 'begin', title: 'Indexing', message: 'Project files', percentage: 0 } } });
+		setTimeout(() => send({ jsonrpc: '2.0', method: '$/progress', params: { token, value: { kind: 'report', title: 'Indexing', message: 'Project files', percentage: 50 } } }), 100);
+		setTimeout(() => send({ jsonrpc: '2.0', method: '$/progress', params: { token, value: { kind: 'end' } } }), 350);
+		return;
+	}
+	if (value.includes('STUCK')) {
+		send({ jsonrpc: '2.0', id: 901, method: 'window/workDoneProgress/create', params: { token } });
+		send({ jsonrpc: '2.0', method: '$/progress', params: { token, value: { kind: 'begin', title: 'Indexing', message: 'Never finishes', percentage: 10 } } });
+		return;
+	}
+	if (value.includes('WATCHING')) {
+		send({ jsonrpc: '2.0', id: 902, method: 'window/workDoneProgress/create', params: { token } });
+		send({ jsonrpc: '2.0', method: '$/progress', params: { token, value: { kind: 'begin', title: 'Watching files' } } });
+	}
+}
+
 function publish(uri, version, text) {
 	const diagnostics = [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } }, severity: 2, message: 'Pushed warning', source: 'fake' }];
 	if (String(text).includes('PROVISIONAL')) {
@@ -81,6 +102,7 @@ function handle(message) {
 
 	if (message.method === 'textDocument/didOpen') {
 		documents.set(message.params.textDocument.uri, { text: message.params.textDocument.text });
+		progress(message.params.textDocument.uri, message.params.textDocument.text);
 		publish(message.params.textDocument.uri, message.params.textDocument.version ?? 1, message.params.textDocument.text);
 	}
 	if (message.method === 'textDocument/didChange') {

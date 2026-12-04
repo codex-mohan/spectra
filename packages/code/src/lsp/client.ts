@@ -8,6 +8,32 @@ import type { Diagnostic, ServerCapabilities } from './protocol.js';
 
 /** An unversioned empty publish this soon after startup is pre-analysis, not a clean file. */
 const PROVISIONAL_PUBLISH_WINDOW_MS = 12_000;
+/** Titles/messages that mean workspace analysis is still running. */
+const INDEXING_LABEL = /index|initializ|analy[sz]|loading|scan|prepar|compil/i;
+
+export type LspReadinessState = 'starting' | 'indexing' | 'ready' | 'failed';
+
+export interface LspProgress {
+	token: string | number;
+	title: string;
+	message?: string;
+	percentage?: number;
+	blocking: boolean;
+	startedAt: number;
+}
+
+export interface LspReadiness {
+	state: LspReadinessState;
+	progress: LspProgress[];
+	closed: boolean;
+}
+
+export interface LspReadyResult {
+	ready: boolean;
+	degraded: boolean;
+	waitedMs: number;
+	reason?: string;
+}
 
 /** Map URI/path spellings to one key; Windows drive-case and %3A differ. */
 function diagnosticsKey(value: string): string {
@@ -20,6 +46,24 @@ function diagnosticsKey(value: string): string {
 		}
 	}
 	return process.platform === 'win32' ? filePath.toLowerCase() : filePath;
+}
+
+/** Resolve when a waiter fires, the deadline passes, or the call is aborted. */
+function waitForSignal(waiters: Set<() => void>, timeoutMs: number, signal?: AbortSignal): Promise<void> {
+	return new Promise<void>((resolve) => {
+		let settled = false;
+		const finish = () => {
+			if (settled) return;
+			settled = true;
+			clearTimeout(timer);
+			signal?.removeEventListener('abort', finish);
+			waiters.delete(finish);
+			resolve();
+		};
+		const timer = setTimeout(finish, Math.max(1, timeoutMs));
+		waiters.add(finish);
+		signal?.addEventListener('abort', finish, { once: true });
+	});
 }
 
 export interface LspClientOptions {
@@ -51,7 +95,11 @@ export class LspClient {
 	private documents = new Map<string, { languageId: string; version: number }>();
 	private diagnostics = new Map<string, { diagnostics: Diagnostic[]; version?: number; receivedAt: number }>();
 	private stderr = '';
-	private progress = new Map<string | number, unknown>();
+	private progress = new Map<string | number, LspProgress>();
+	private readinessWaiters = new Set<() => void>();
+	private diagnosticsWaiters = new Set<() => void>();
+	private initialized = false;
+	private closed = false;
 	private registrations: unknown[] = [];
 	private positionEncoding = 'utf-16';
 	private disposed = false;
@@ -71,6 +119,7 @@ export class LspClient {
 		const handlers = {
 			onNotification: (method: string, params: unknown) => this.onNotification(method, params),
 			onRequest: (method: string, params: unknown) => this.onRequest(method, params),
+			onClose: (error: Error) => this.handleClose(error),
 		};
 
 		const command = this.commandPath ?? this.server.command;
@@ -136,6 +185,8 @@ export class LspClient {
 		}
 		connection.notify('initialized', {});
 		connection.notify('workspace/didChangeConfiguration', { settings: this.workspaceSettings });
+		this.initialized = true;
+		this.wake(this.readinessWaiters);
 	}
 
 	get serverCapabilities(): ServerCapabilities {
@@ -146,8 +197,81 @@ export class LspClient {
 		return this.positionEncoding;
 	}
 
-	get progressSnapshot(): Array<[string | number, unknown]> {
-		return [...this.progress.entries()];
+	get progressSnapshot(): LspProgress[] {
+		return [...this.progress.values()];
+	}
+
+	/** What the server is doing right now: starting, indexing, ready or failed. */
+	readiness(): LspReadiness {
+		const progress = [...this.progress.values()];
+		const blocking = progress.some((entry) => entry.blocking);
+		return {
+			state: this.closed || this.disposed
+				? 'failed'
+				: !this.initialized
+					? 'starting'
+					: blocking
+						? 'indexing'
+						: 'ready',
+			progress,
+			closed: this.closed,
+		};
+	}
+
+	/**
+	 * Wait for the server's own indexing progress to end. Returns degraded on
+	 * timeout or close so callers can proceed with a partial result instead of
+	 * hanging on a token that never ends.
+	 */
+	async waitForReady(options: { timeoutMs: number; signal?: AbortSignal } = { timeoutMs: 10_000 }): Promise<LspReadyResult> {
+		const startedAt = Date.now();
+		if (options.signal?.aborted)
+			return { ready: false, degraded: true, waitedMs: 0, reason: 'aborted' };
+		if (this.closed || this.disposed)
+			return { ready: false, degraded: true, waitedMs: 0, reason: 'server closed' };
+		if (!this.hasBlockingProgress())
+			return { ready: true, degraded: false, waitedMs: 0 };
+		return new Promise<LspReadyResult>((resolve) => {
+			let settled = false;
+			const finish = (result: LspReadyResult) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				options.signal?.removeEventListener('abort', onAbort);
+				this.readinessWaiters.delete(waiter);
+				resolve(result);
+			};
+			const waiter = () => {
+				if (this.closed || this.disposed)
+					finish({ ready: false, degraded: true, waitedMs: Date.now() - startedAt, reason: 'server closed' });
+				else if (!this.hasBlockingProgress())
+					finish({ ready: true, degraded: false, waitedMs: Date.now() - startedAt });
+			};
+			const onAbort = () =>
+				finish({ ready: false, degraded: true, waitedMs: Date.now() - startedAt, reason: 'aborted' });
+			const timer = setTimeout(
+				() => finish({ ready: false, degraded: true, waitedMs: Date.now() - startedAt, reason: 'indexing deadline' }),
+				Math.max(1, options.timeoutMs),
+			);
+			this.readinessWaiters.add(waiter);
+			options.signal?.addEventListener('abort', onAbort, { once: true });
+			waiter();
+		});
+	}
+
+	private hasBlockingProgress(): boolean {
+		for (const entry of this.progress.values()) if (entry.blocking) return true;
+		return false;
+	}
+
+	private wake(waiters: Set<() => void>): void {
+		for (const waiter of [...waiters]) waiter();
+	}
+
+	private handleClose(_error: Error): void {
+		this.closed = true;
+		this.wake(this.readinessWaiters);
+		this.wake(this.diagnosticsWaiters);
 	}
 
 	get lastStderr(): string {
@@ -236,31 +360,21 @@ export class LspClient {
 		const startedAt = Date.now();
 		for (;;) {
 			const entry = this.diagnostics.get(diagnosticsKey(uri));
-			if (entry) {
-				const freshByVersion = options.afterVersion === undefined
-					|| entry.version === undefined
-					|| entry.version >= options.afterVersion;
-				// An explicit diagnostics request with no baseline should return what
-				// the server already published when the document opened. Freshness is
-				// only required for post-write checks that pass an afterVersion.
-				const freshByTime = options.afterVersion === undefined || entry.receivedAt >= startedAt;
-				// A newly started server often publishes an empty, unversioned
-				// placeholder before analysis. Never report that as a clean result
-				// for a versioned (post-write) check.
-				const provisional = options.afterVersion !== undefined
-					&& entry.version === undefined
-					&& entry.diagnostics.length === 0
-					&& Date.now() - this.startedAt < PROVISIONAL_PUBLISH_WINDOW_MS;
-				if (freshByVersion && freshByTime && !provisional) return entry.diagnostics;
-			}
-			const provisionalPlaceholder = entry !== undefined
+			const provisional = entry !== undefined
 				&& options.afterVersion !== undefined
 				&& entry.version === undefined
 				&& entry.diagnostics.length === 0
 				&& Date.now() - this.startedAt < PROVISIONAL_PUBLISH_WINDOW_MS;
-			if (options.signal?.aborted) return provisionalPlaceholder ? [] : entry?.diagnostics ?? [];
-			if (Date.now() >= deadline) return provisionalPlaceholder ? [] : entry?.diagnostics ?? [];
-			await new Promise<void>((resolvePromise) => setTimeout(resolvePromise, 40));
+			if (entry) {
+				const freshByVersion = options.afterVersion === undefined
+					|| entry.version === undefined
+					|| entry.version >= options.afterVersion;
+				const freshByTime = options.afterVersion === undefined || entry.version !== undefined || entry.receivedAt >= startedAt;
+				if (freshByVersion && freshByTime && !provisional) return entry.diagnostics;
+			}
+			const remaining = deadline - Date.now();
+			if (options.signal?.aborted || remaining <= 0) return provisional ? [] : entry?.diagnostics ?? [];
+			await waitForSignal(this.diagnosticsWaiters, remaining, options.signal);
 		}
 	}
 
@@ -331,7 +445,25 @@ export class LspClient {
 
 	private onNotification(method: string, params: unknown): void {
 		if (method === '$/progress' && isRecord(params) && (typeof params.token === 'string' || typeof params.token === 'number')) {
-			this.progress.set(params.token, params.value);
+			const value = isRecord(params.value) ? params.value : {};
+			const kind = typeof value.kind === 'string' ? value.kind : 'report';
+			if (kind === 'end') {
+				this.progress.delete(params.token);
+			} else if (kind === 'begin' || kind === 'report') {
+				const existing = this.progress.get(params.token);
+				const title = typeof value.title === 'string' ? value.title : existing?.title ?? '';
+				const message = typeof value.message === 'string' ? value.message : existing?.message;
+				const percentage = typeof value.percentage === 'number' ? value.percentage : existing?.percentage;
+				this.progress.set(params.token, {
+					token: params.token,
+					title,
+					...(message !== undefined ? { message } : {}),
+					...(percentage !== undefined ? { percentage } : {}),
+					blocking: INDEXING_LABEL.test(`${title} ${message ?? ''}`),
+					startedAt: existing?.startedAt ?? Date.now(),
+				});
+			}
+			this.wake(this.readinessWaiters);
 			return;
 		}
 		if (method === 'textDocument/publishDiagnostics' && isRecord(params) && typeof params.uri === 'string') {
@@ -340,6 +472,7 @@ export class LspClient {
 				...(typeof params.version === 'number' ? { version: params.version } : {}),
 				receivedAt: Date.now(),
 			});
+			this.wake(this.diagnosticsWaiters);
 		}
 	}
 

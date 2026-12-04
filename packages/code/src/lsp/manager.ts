@@ -4,15 +4,24 @@ import { fileURLToPath, pathToFileURL } from 'url';
 import { isInsideWorkingDir } from '../security/wildcard.js';
 import { PathSafety } from '../security/path-safety.js';
 import type { LspConfig } from '../services/config.js';
-import { LspClient } from './client.js';
+import { LspClient, type LspProgress, type LspReadyResult, type LspReadinessState } from './client.js';
 import { hasRootMarker, resolveExecutable } from './executable.js';
 import { ensureMuxDaemon, shutdownSharedServers } from './mux/client.js';
 import { findServersForFile, findWorkspaceRoot, resolveLspSettings, workspaceRootMatches, type ResolvedLspSettings } from './servers.js';
 import type { Diagnostic } from './protocol.js';
 
 const MAX_CLIENTS = 4;
-/** First request after a server spawn can wait through project indexing. */
-const COLD_START_WAIT_MS = 10_000;
+/** Upper bound for the server's own indexing progress, not a fixed sleep. */
+const READY_WAIT_MS = 10_000;
+/** Requests whose answer is only complete after workspace analysis. */
+const INDEX_DEPENDENT_METHODS = new Set([
+	'textDocument/references',
+	'workspace/symbol',
+	'workspace/diagnostic',
+	'textDocument/prepareRename',
+	'textDocument/rename',
+	'textDocument/codeAction',
+]);
 /** Deterministic init failures are cached so every tool call does not retry a broken server. */
 const INIT_FAILURE_BACKOFF_MS = 3 * 60_000;
 const pathSafety = new PathSafety();
@@ -32,6 +41,8 @@ export interface LspServerStatus {
 	root: string;
 	running: boolean;
 	configured: boolean;
+	state?: LspReadinessState;
+	progress?: Array<{ title: string; message?: string; percentage?: number }>;
 	error?: string;
 }
 
@@ -39,6 +50,7 @@ export interface DiagnosticsResult {
 	diagnostics: Diagnostic[];
 	server: string;
 	source: 'pull' | 'push' | 'none';
+	readiness?: LspReadyResult;
 }
 
 export class LspManager {
@@ -178,21 +190,25 @@ export class LspManager {
 		return managed;
 	}
 
-	async request(file: string, method: string, params: unknown, signal?: AbortSignal): Promise<{ result: unknown; managed: ManagedClient }> {
+	async request(file: string, method: string, params: unknown, signal?: AbortSignal): Promise<{ result: unknown; managed: ManagedClient; readiness?: LspReadyResult }> {
 		const managed = await this.ensureClient(file);
+		const readiness = INDEX_DEPENDENT_METHODS.has(method)
+			? await managed.client.waitForReady({ timeoutMs: READY_WAIT_MS, signal })
+			: undefined;
 		const result = await managed.client.request(method, params, signal);
-		return { result, managed };
+		return { result, managed, ...(readiness ? { readiness } : {}) };
 	}
 
 	async diagnostics(file: string, signal?: AbortSignal, afterVersion?: number): Promise<DiagnosticsResult> {
 		const resolved = resolve(file);
 		const managed = await this.ensureClient(resolved);
+		const readiness = await managed.client.waitForReady({ timeoutMs: READY_WAIT_MS, signal });
 
 		if (this.settings.diagnostics.pull) {
 			try {
 				const pulled = await managed.client.pullDiagnostics(resolved, signal);
 				if (pulled) {
-					return { diagnostics: pulled, server: managed.serverId, source: 'pull' };
+					return { diagnostics: pulled, server: managed.serverId, source: 'pull', readiness };
 				}
 			} catch {
 				// Fall back to pushed diagnostics.
@@ -201,10 +217,13 @@ export class LspManager {
 
 		const diagnostics = await managed.client.waitForDiagnostics(resolved, {
 			afterVersion,
-			timeoutMs: Math.max(this.settings.diagnostics.waitMs, managed.coldStart ? COLD_START_WAIT_MS : 0),
+			timeoutMs: Math.max(
+				this.settings.diagnostics.waitMs,
+				managed.coldStart ? READY_WAIT_MS : 0,
+			),
 			signal,
 		});
-		return { diagnostics, server: managed.serverId, source: diagnostics.length > 0 ? 'push' : 'none' };
+		return { diagnostics, server: managed.serverId, source: diagnostics.length > 0 ? 'push' : 'none', readiness };
 	}
 
 	documentVersion(file: string): number | undefined {
@@ -235,6 +254,15 @@ export class LspManager {
 			}
 		}
 
+		// The server reports when workspace analysis ends; wait for that instead
+		// of assuming a cold start takes a fixed ten seconds.
+		const readiness = new Map<string, LspReadyResult>();
+		await Promise.all(
+			[...managedClients.values()].map(async (managed) => {
+				readiness.set(managed.key, await managed.client.waitForReady({ timeoutMs: READY_WAIT_MS, signal }));
+			}),
+		);
+
 		// Prefer the protocol's workspace pull when the servers support it.
 		const protocolResults: Array<{ file: string; diagnostics: Diagnostic[]; server: string }> = [];
 		let usedProtocol = false;
@@ -256,7 +284,8 @@ export class LspManager {
 		// Pushed-diagnostics sweep: every file is already open; wait for a single
 		// settle window. Waiting `waitMs` per file serialized the sweep and made
 		// workspace diagnostics exceed the caller's deadline on real projects.
-		const settleMs = coldStart ? COLD_START_WAIT_MS : this.settings.diagnostics.waitMs;
+		const degraded = [...readiness.values()].some((entry) => entry.degraded);
+		const settleMs = degraded || coldStart ? READY_WAIT_MS : this.settings.diagnostics.waitMs;
 		const deadline = Date.now() + settleMs;
 		while (!signal?.aborted && Date.now() < deadline) {
 			const waiting = opened.some((entry) => !entry.managed.client.hasDiagnosticsEntry(entry.file));
@@ -346,11 +375,18 @@ export class LspManager {
 		for (const managed of this.clients.values()) {
 			liveServers.add(managed.serverId);
 			const failure = this.initFailures.get(managed.key);
+			const current = managed.client.readiness();
 			statuses.push({
 				server: managed.serverId,
 				root: managed.root,
 				running: managed.client.isRunning,
 				configured: true,
+				state: current.state,
+				progress: current.progress.map(({ title, message, percentage }: LspProgress) => ({
+					title,
+					...(message !== undefined ? { message } : {}),
+					...(percentage !== undefined ? { percentage } : {}),
+				})),
 				...(failure ? { error: failure.message } : {}),
 			});
 		}

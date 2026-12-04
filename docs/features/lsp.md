@@ -6,7 +6,7 @@
 
 - Tool: `packages/code/src/tools/lsp.ts` — schema, dispatch, read/write action classes.
 - Actions: `packages/code/src/lsp/actions/{navigation,diagnostics,refactor,admin}.ts`.
-- Client: `packages/code/src/lsp/client.ts` — lifecycle, document sync, push/pull diagnostics, progress, registrations.
+- Client: `packages/code/src/lsp/client.ts` — lifecycle, document sync, push/pull diagnostics, `$/progress` readiness, registrations.
 - Transport: `packages/code/src/lsp/connection.ts` — JSON-RPC over child stdio or a socket.
 - Manager: `packages/code/src/lsp/manager.ts` — lazy clients, LRU cap, workspace edits, formatting, diagnostics.
 - Mux: `packages/code/src/lsp/mux/{protocol,client,broker,daemon}.ts` — per-project daemon sharing servers across processes.
@@ -73,13 +73,14 @@
 1. Resolve settings and return early when disabled.
 2. Read actions request the server directly; write actions are gated by `lsp_write`.
 3. Clients are lazy, keyed by `server:root`, shared through the mux daemon when available; the least recently used of four is disposed first. When several servers match a file (pyright/basedpyright/ty/ruff, `typescript-language-server`/deno), preference goes to one whose root markers apply, then to one whose binary is installed. Before spawning, the server command is resolved to an absolute executable: project-local bins are searched before `$PATH`, so a project-installed server works without a global install. A deterministic init failure is cached for three minutes; `reload` clears it.
-4. `diagnostics` prefers pull, then pushed diagnostics. A call that spawns a server waits through a 10s cold-start budget so the first result is not an empty pre-index snapshot; later calls use `waitMs`. An unversioned empty publish from a just-started server is treated as pre-analysis and never accepted for a versioned (post-write) check. `file:"*"` first runs the project's own toolchain checkers (`cargo check`, `npx tsc --noEmit`, `go build`, `pyright`) without needing a language server; if the workspace has no recognized marker it falls back to `workspace/diagnostic` and then to a single-window per-file sweep.
-5. `status` lists live clients and servers that are configured for the workspace (root marker present, executable resolvable) but not yet started, plus recent init failures.
-6. `rename` calls `prepareRename`, then previews or applies a WorkspaceEdit (text edits plus file operations). `code_actions` resolves actions when needed.
-7. `format` requests formatting and applies the result.
-8. Every successful `write`/`edit` runs the writethrough: optional format, document refresh/save, `workspace/didChangeWatchedFiles`, then diagnostics with a 500 ms inline budget.
-9. Diagnostics that miss the budget are deduped per file and delivered to the inbox; the app appends them to the transcript and steers (streaming) or appends to agent history (idle).
-10. Biome diagnostics are collected per file and merged with server diagnostics before dedupe.
+4. Readiness is driven by the server's own `window/workDoneProgress/create` + `$/progress` notifications. A begin/report token whose title/message names indexing, initialization, analysis, loading, scanning, preparation or compilation is blocking; `end` releases it. Readiness-gated calls (`references`, workspace symbols, rename preparation/rename, code actions) and diagnostics wait for blocking progress to end, with a 10s deadline that returns degraded instead of hanging on a token that never ends. Non-indexing tokens (file watching) stay visible but do not block. Servers with no progress support keep the existing `waitMs`/cold-start fallback.
+5. `diagnostics` prefers pull, then pushed diagnostics. A versioned publish for the current document is authoritative even if it arrived just before the wait began; an unversioned empty publish from a just-started server is treated as pre-analysis and never accepted for a versioned (post-write) check. `file:"*"` first runs the project's own toolchain checkers (`cargo check`, `npx tsc --noEmit`, `go build`, `pyright`) without needing a language server; if the workspace has no recognized marker it falls back to `workspace/diagnostic` and then to a single-window per-file sweep.
+6. `status` lists live clients with their readiness state and active progress (`indexing · Indexing 50%`), plus configured-but-unstarted servers and recent init failures.
+7. `rename` calls `prepareRename`, then previews or applies a WorkspaceEdit (text edits plus file operations). `code_actions` resolves actions when needed.
+8. `format` requests formatting and applies the result.
+9. Every successful `write`/`edit` runs the writethrough: optional format, document refresh/save, `workspace/didChangeWatchedFiles`, then diagnostics with a 500 ms inline budget.
+10. Diagnostics that miss the budget are deduped per file and delivered to the inbox; the app appends them to the transcript and steers (streaming) or appends to agent history (idle).
+11. Biome diagnostics are collected per file and merged with server diagnostics before dedupe.
 
 ## Transcript UI
 
@@ -138,11 +139,12 @@
 - Semantic tokens, signature help, inlay hints, code lens, call hierarchy, and document links are editor features and are not surfaced in the TUI.
 - `rename_file` relies on `workspace/willRenameFiles` for reference updates; servers without it move the file without rewriting imports.
 - Linter adapters currently cover Biome only; SwiftLint is not wired.
+- Progress titles are not standardized. A blocking title that never ends degrades after the deadline; an unknown long-lived token is treated as non-blocking and only shown in status.
 
 ## Tests
 
-- `packages/code/src/__tests__/lsp.test.ts` — navigation, hover, symbols, pull diagnostics, rename preview/apply, code actions, formatting, status/reload, writethrough inline/deferred/dedupe, Biome merge, mux server sharing, cold-start diagnostics, single-window workspace sweep, abort handling, provisional-publish rejection, executable discovery, project-checker detection, configured-vs-running status, init-failure backoff, unsupported filetypes.
-- `packages/code/src/__tests__/fixtures/fake-lsp.mjs` — framed fake server with diagnostics, navigation, rename, code actions, formatting, workspace pull, and shutdown.
+- `packages/code/src/__tests__/lsp.test.ts` — navigation, hover, symbols, pull diagnostics, rename preview/apply, code actions, formatting, status/reload, writethrough inline/deferred/dedupe, Biome merge, mux server sharing, `$/progress` readiness (end, timeout/degraded, non-blocking watch tokens, status, diagnostics/workspace-symbol gating), cold-start diagnostics, single-window workspace sweep, abort handling, provisional-publish rejection, executable discovery, project-checker detection, configured-vs-running status, init-failure backoff, unsupported filetypes.
+- `packages/code/src/__tests__/fixtures/fake-lsp.mjs` — framed fake server with diagnostics, navigation, rename, code actions, formatting, workspace pull, progress tokens, and shutdown.
 - `packages/code/src/__tests__/fixtures/fake-biome.mjs` — JSON reporter fixture.
 
 ## Related
