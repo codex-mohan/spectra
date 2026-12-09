@@ -46,6 +46,8 @@ export interface ChatMessage {
 	blocks?: ContentBlock[];
 	/** Additional metadata for the message */
 	meta?: string;
+	/** Persisted message metadata (background completion, turn config, patches). */
+	metadata?: Record<string, unknown>;
 	/** System-injected note rendered compactly (late diagnostics). */
 	hiddenSystem?: boolean;
 	/** Whether the message is being streamed */

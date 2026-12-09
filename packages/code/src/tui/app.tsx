@@ -424,6 +424,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 				job.result ?? job.error ?? '',
 				job.agent,
 				job.description,
+				job,
 			);
 		};
 		const unsubscribe = jobRegistry.onSettled(deliver);

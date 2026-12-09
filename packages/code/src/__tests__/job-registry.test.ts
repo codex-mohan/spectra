@@ -25,6 +25,18 @@ function job(id = 'job-1') {
 	return registry.create({ id, parentSessionId: 'session-1', agent: 'explore', description: 'scan', prompt: 'do it' });
 }
 
+describe('job identity', () => {
+	it('allocates a monotonic display number and keeps the producer', () => {
+		const first = job('job-1');
+		const second = job('job-2');
+		expect(first).toMatchObject({ jobNumber: 1, producer: 'explore' });
+		expect(second.jobNumber).toBe(2);
+		const reloaded = new JobRegistry(new JobStore(join(dir, 'jobs.db')));
+		expect(reloaded.get('job-1')).toMatchObject({ jobNumber: 1, producer: 'explore' });
+		reloaded.close();
+	});
+});
+
 describe('job transitions', () => {
 	it('runs to completion exactly once and settles listeners fire once', () => {
 		const settled = vi.fn();

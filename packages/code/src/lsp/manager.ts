@@ -106,8 +106,13 @@ export class LspManager {
 			}
 		}
 
-		const candidate = candidates.find((entry) => entry.matched && entry.commandPath)
-			?? candidates.find((entry) => entry.commandPath);
+		// Root markers can match an ancestor too (a parent package.json above a
+		// Deno project). Prefer the candidate whose matched root is closest to
+		// the file, so a project-local deno.json beats an ancestor package.json.
+		const matched = candidates
+			.filter((entry) => entry.matched && entry.commandPath)
+			.sort((a, b) => b.root.length - a.root.length);
+		const candidate = matched[0] ?? candidates.find((entry) => entry.commandPath);
 		if (!candidate) {
 			const tried = candidates.map((entry) => `"${entry.match.server.command}"`).join(', ');
 			throw new Error(

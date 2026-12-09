@@ -10,7 +10,8 @@ import { formatAttachmentBadge, formatAttachmentMetadata, getDisplayIcon, getFil
 import { askToolDetailsSchema, type AskQuestionResult } from '../../tools/ask.js';
 import { showToast } from './toast.js';
 import { prepareMarkdown } from '../utils/markdown-render.js';
-import { glyphFor, iconForJob } from '../utils/icons.js';
+import { iconForJob, toolIcon } from '../utils/icons.js';
+import { backgroundCompletion, backgroundCompletionTitle } from '../utils/background-completion.js';
 
 // OpenCode-style SplitBorder — only vertical bar on the left
 const SB = {
@@ -964,6 +965,22 @@ export function renderMessageView({
 }) {
 	const mt = isFirst ? 0 : 1;
 
+	if (msg.role === 'user') {
+		const completion = backgroundCompletion(msg.metadata?.backgroundCompletion);
+		if (completion) {
+			const visual = toolIcon('job');
+			const stateColor = completion.state === 'completed' ? c.success : completion.state === 'failed' ? c.error : c.dim;
+			return (
+				<box flexDirection="row" marginTop={mt} paddingLeft={2} gap={1} overflow="hidden">
+					<text fg={visual.color} flexShrink={0}>{visual.glyph}</text>
+					<text fg={stateColor} attributes={1} flexShrink={0}>{backgroundCompletionTitle(completion)}</text>
+					<text fg={c.dim} flexShrink={0}>· {completion.producer} · {completion.jobId}</text>
+					{completion.elapsed ? <text fg={c.dim} flexShrink={0}>· {completion.elapsed}</text> : null}
+				</box>
+			);
+		}
+	}
+
 	if (msg.role === 'user' && msg.hiddenSystem) {
 		const [header, ...rest] = msg.content.split('\n');
 		return (
@@ -1172,8 +1189,9 @@ export function renderMessageView({
 
 		// Reading tools: inline indicator only
 		if (isReadingTool) {
-			const readColor = toolError ? c.error : c.readTool;
-			const icon = tName === 'read' ? '→' : tName === 'glob' ? '◎' : '⊕';
+			const visual = toolIcon(tName);
+			const readColor = toolError ? c.error : visual.color;
+			const icon = visual.glyph;
 			if (tName === 'read') {
 				const filePath = String(argsObj.path || argsObj.file_path || argsStr.split(' ')[0] || '');
 				const offset = argsObj.offset as number | undefined;
@@ -1242,8 +1260,9 @@ export function renderMessageView({
 			const subagentType = (argsObj as any)?.agent || (argsObj as any)?.subagent_type || 'subagent';
 			const description = (argsObj as any)?.description || '';
 			const title = `@${subagentType} ${description}`.slice(0, 60);
+			const taskVisual = toolIcon('task');
 			const statusColor = toolError ? c.error : c.success;
-			const borderColor = toolError ? c.error : c.thinking;
+			const borderColor = toolError ? c.error : taskVisual.color;
 			const childSessionId = msg.childSessionId;
 			const isBackground = msg.background === true;
 			const clickable = !!(childSessionId && onTaskClick);
@@ -1265,7 +1284,7 @@ export function renderMessageView({
 						{...(clickable ? { onMouseUp: () => onTaskClick!(childSessionId!) } : {})}
 					>
 						<box flexDirection="row" gap={1} paddingLeft={1}>
-							<text fg={borderColor} flexShrink={0}>{toolError ? '!' : '◆'}</text>
+							<text fg={borderColor} flexShrink={0}>{toolError ? '!' : taskVisual.glyph}</text>
 							<text fg={c.dim} wrapMode="none" truncate flexShrink={1}>{title}</text>
 							<ToolSpinner color={c.accent} />
 							{isRunningInBackground ? (
@@ -1321,7 +1340,8 @@ export function renderMessageView({
 			const description = (argsObj as any)?.description;
 			const exitCode = msg.exitCode ?? null;
 			const exitColor = exitCode === 0 && !toolError ? c.success : c.error;
-			const shellColor = toolError ? c.error : c.execTool;
+			const shellVisual = toolIcon('bash');
+			const shellColor = toolError ? c.error : shellVisual.color;
 			const wallTimeMs = msg.wallTimeMs;
 			const timeoutMs = msg.timeoutMs;
 			const wallStr = wallTimeMs != null ? (wallTimeMs >= 1000 ? `${(wallTimeMs / 1000).toFixed(2)}s` : `${wallTimeMs}ms`) : null;
@@ -1348,7 +1368,7 @@ export function renderMessageView({
 								</text>
 							) : null}
 							<box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
-								<text fg={shellColor} flexShrink={0}>$ </text>
+								<text fg={shellColor} flexShrink={0}>{shellVisual.glyph} </text>
 								<code content={command} syntaxStyle={mdStyle} filetype="bash" streaming={!msg.toolArgumentsComplete} conceal={true} drawUnstyledText={false} flexShrink={1} />
 							</box>
 						</box>
@@ -1383,7 +1403,8 @@ export function renderMessageView({
 			const liveContent = typeof argsObj.content === 'string' ? argsObj.content : '';
 			const fileName = path ? basename(path) : '';
 			const dirPath = path && path.includes('/') ? path.split('/').slice(0, -1).join('/') : '';
-			const writeColor = toolError ? c.error : c.writeTool;
+			const writeVisual = toolIcon('write');
+			const writeColor = toolError ? c.error : writeVisual.color;
 			const ft = path ? filetype(path) : undefined;
 			return (
 				<box
@@ -1398,7 +1419,7 @@ export function renderMessageView({
 					borderColor={writeColor}
 				>
 					<box flexDirection="row" gap={0} overflow="hidden">
-						<text fg={writeColor} flexShrink={0}>{toolError ? 'Write failed' : 'Write'}</text>
+						<text fg={writeColor} flexShrink={0}>{writeVisual.glyph} {toolError ? 'Write failed' : 'Write'}</text>
 						{fileName ? <text fg={c.text} wrapMode="none" truncate flexShrink={1}> {getFileIcon(fileName)} {fileName}</text> : <text fg={c.dim} flexShrink={0}> ...</text>}
 						{toolError ? <text fg={writeColor} flexShrink={0} paddingRight={1}> ✗</text> : msg.streaming ? <ToolSpinner leading color={writeColor} /> : <text fg={writeColor} flexShrink={0} paddingRight={1}> ✓</text>}
 					</box>
@@ -1434,7 +1455,8 @@ export function renderMessageView({
 			const newString = typeof argsObj.newString === 'string' ? argsObj.newString : '';
 			const fileName = path ? basename(path) : '';
 			const dirPath = path && path.includes('/') ? path.split('/').slice(0, -1).join('/') : '';
-			const editColor = toolError ? c.error : c.editTool;
+			const editVisual = toolIcon('edit');
+			const editColor = toolError ? c.error : editVisual.color;
 			const ft = path ? filetype(path) : undefined;
 			return (
 				<box
@@ -1449,7 +1471,7 @@ export function renderMessageView({
 					borderColor={editColor}
 				>
 					<box flexDirection="row" gap={0} overflow="hidden">
-						<text height={1} fg={editColor} flexShrink={0}>{toolError ? 'Edit failed' : 'Edit'}</text>
+						<text height={1} fg={editColor} flexShrink={0}>{editVisual.glyph} {toolError ? 'Edit failed' : 'Edit'}</text>
 						{fileName ? <text fg={c.text} wrapMode="none" truncate flexShrink={1}> {getFileIcon(fileName)} {fileName}</text> : <text fg={c.dim} flexShrink={0}> ...</text>}
 						{dirPath ? <text fg={c.dim} wrapMode="none" truncate flexShrink={1}> {dirPath}</text> : null}
 						{toolError ? <text fg={editColor} flexShrink={0} paddingRight={1}> ✗</text> : msg.streaming ? <ToolSpinner leading color={editColor} /> : <text fg={editColor} flexShrink={0} paddingRight={1}> ✓</text>}
@@ -1523,8 +1545,9 @@ export function renderMessageView({
 		if (tName === 'web_fetch') {
 			const url = argsObj.url || argsStr;
 			const displayTitle = toolError ? (url ? `Fetch failed: ${url}` : 'Fetch failed') : url ? `Fetch ${url}` : 'Fetch';
-			const fetchColor = toolError ? c.error : c.info;
-			if (!output) return <InlineTool icon={toolError ? '!' : '↗'} title={displayTitle} color={fetchColor} titleColor={fetchColor} marginTop={mt} status={toolError ? 'error' : msg.streaming ? undefined : 'success'} running={msg.streaming === true} />;
+			const fetchVisual = toolIcon('web_fetch');
+			const fetchColor = toolError ? c.error : fetchVisual.color;
+			if (!output) return <InlineTool icon={toolError ? '!' : fetchVisual.glyph} title={displayTitle} color={fetchColor} titleColor={fetchColor} marginTop={mt} status={toolError ? 'error' : msg.streaming ? undefined : 'success'} running={msg.streaming === true} />;
 			return (
 				<BlockTool title={displayTitle} titleColor={fetchColor} borderColor={fetchColor} marginTop={mt} status={toolError ? 'error' : 'success'} running={msg.streaming === true}>
 					<TruncatedContent text={output} maxLines={MAX_GENERIC_LINES} color={toolError ? c.error : undefined} />
@@ -1532,8 +1555,9 @@ export function renderMessageView({
 			);
 		}
 
-		const genericColor = toolError ? c.error : c.tool;
-		const genericGlyph = glyphFor('tool');
+		const genericVisual = toolIcon(tName);
+		const genericColor = toolError ? c.error : genericVisual.color;
+		const genericGlyph = genericVisual.glyph;
 		if (!output) return (
 			<InlineTool
 				icon={toolError ? '!' : genericGlyph}

@@ -70,6 +70,52 @@ const ICON_BY_SOURCE: Record<string, IconSpec> = {
 
 const FALLBACK_ICON = ICON_BY_SOURCE.builtin!;
 
+/** Tool-card glyphs and colors, shared by every transcript renderer. */
+export interface ToolIconSpec {
+	nerd?: string;
+	plain: string;
+	color: string;
+}
+
+const TOOL_ICONS: Record<string, ToolIconSpec> = {
+	bash: { nerd: '\u{f018d}', plain: '>_', color: c.execTool },
+	read: { nerd: '\u{f05da}', plain: '▤', color: c.readTool },
+	write: { nerd: '\u{f01da}', plain: '⤓', color: c.writeTool },
+	edit: { nerd: '\u{f03eb}', plain: '✎', color: c.editTool },
+	grep: { nerd: '\u{f0349}', plain: '⌕', color: c.info },
+	glob: { nerd: '\u{f024b}', plain: '▸', color: c.blue },
+	web_search: { nerd: '\u{f0349}', plain: '⌕', color: c.info },
+	web_fetch: { nerd: '\u{f0208}', plain: '↗', color: c.info },
+	lsp: { nerd: '\u{f05b7}', plain: '⚒', color: c.tool },
+	memory: { nerd: '\u{f01bc}', plain: '▥', color: c.purple },
+	ask: { nerd: '\u{f02d7}', plain: '?', color: c.info },
+	todo: { nerd: '\u{f0132}', plain: '☑', color: c.accent },
+	job: { nerd: '\u{f018d}', plain: '⌘', color: c.execTool },
+	task: { nerd: '\u{f06a9}', plain: '◆', color: c.blue },
+	irc: { nerd: '\u{f04c1}', plain: '⑂', color: c.blue },
+	mcp: { nerd: '\u{f0431}', plain: '⬢', color: c.purple },
+	skill: { nerd: '\u{f1844}', plain: '✨', color: c.accent },
+	find_skills: { nerd: '\u{f1844}', plain: '✨', color: c.accent },
+	propose_skill: { nerd: '\u{f1844}', plain: '✨', color: c.accent },
+	browser: { nerd: '\u{f059f}', plain: '◎', color: c.blue },
+	plugin: { nerd: '\u{f06a5}', plain: '⬢', color: c.accent },
+	unknown: { nerd: '\u{f0493}', plain: '⚙', color: c.tool },
+};
+
+/** Resolve a tool glyph and color, with Nerd Font fallback and browser/MCP families. */
+export function toolIcon(name: string): { glyph: string; color: string } {
+	const key = name.startsWith('browser_')
+		? 'browser'
+		: name.startsWith('mcp') || name.startsWith('mcp__')
+			? 'mcp'
+			: name in TOOL_ICONS
+				? name
+				: 'unknown';
+	const spec = TOOL_ICONS[key]!;
+	return { glyph: hasNerdFont() && spec.nerd ? spec.nerd : spec.plain, color: spec.color };
+}
+
+
 /** Footer and transcript glyphs from the same Material Design family as the file badges. */
 const STATUS_GLYPHS = {
 	folder: { nerd: '\u{f024b}', plain: '▸' },

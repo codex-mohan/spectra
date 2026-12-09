@@ -66,6 +66,20 @@ describe('session cost hydration', () => {
 		});
 	});
 
+	it('preserves background completion metadata on the synthetic user message', async () => {
+		const { sdkMessagesToChatMessages } = await import('../tui/utils/session-messages.js');
+		const completion = { jobNumber: 13, producer: 'bash', jobId: 'bg_13', state: 'completed', queuedAt: 1, settledAt: 2 };
+		const converted = sdkMessagesToChatMessages({
+			messages: [{
+				role: 'user',
+				content: '<task id="bg_13" state="completed">…</task>',
+				timestamp: Date.now(),
+				metadata: { backgroundCompletion: completion },
+			}],
+		});
+		expect(converted.messages[0]).toMatchObject({ role: 'user', metadata: { backgroundCompletion: completion } });
+	});
+
 	it('keeps legacy turns without stored cost at zero', async () => {
 		const { sdkMessagesToChatMessages } = await import('../tui/utils/session-messages.js');
 		const converted = sdkMessagesToChatMessages({

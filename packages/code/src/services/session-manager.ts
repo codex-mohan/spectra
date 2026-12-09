@@ -5,6 +5,7 @@ import type { SessionStore, SessionData } from './session-store.js';
 import type { ChatMessage } from '../tui/types.js';
 import type { AgentRegistryConfig } from '../agents/registry.js';
 import type { CustomProviderConfig } from './config.js';
+import type { JobRecord } from './job-registry.js';
 
 export type SessionStatus = 'idle' | 'busy' | 'error';
 
@@ -278,6 +279,7 @@ export class SessionManager {
 		result: string,
 		agentType: string,
 		description: string,
+		job?: JobRecord,
 	): void {
 		const state = this.sessions.get(parentSessionId);
 		if (!state) return;
@@ -285,6 +287,22 @@ export class SessionManager {
 		const summaryText = result || '(no output)';
 		const syntheticMessage: Message = {
 			role: 'user',
+			...(job
+				? {
+						metadata: {
+							backgroundCompletion: {
+								jobNumber: job.jobNumber,
+								producer: job.producer,
+								jobId: job.id,
+								state: job.state,
+								agent: job.agent,
+								description: job.description,
+								queuedAt: job.queuedAt,
+								settledAt: job.settledAt,
+							},
+						},
+					}
+				: {}),
 			content: [
 				`<task id="${childSessionId}" state="completed">`,
 				`<summary>Background task completed: ${description}</summary>`,

@@ -32,6 +32,8 @@ export class JobStore {
 		this.db.exec(`
 			CREATE TABLE IF NOT EXISTS jobs (
 				id TEXT PRIMARY KEY,
+				job_number INTEGER NOT NULL DEFAULT 0,
+				producer TEXT NOT NULL DEFAULT 'task',
 				parent_session_id TEXT NOT NULL,
 				child_session_id TEXT,
 				agent TEXT NOT NULL,
@@ -53,12 +55,19 @@ export class JobStore {
 			);
 			CREATE INDEX IF NOT EXISTS jobs_parent ON jobs(parent_session_id, state);
 		`);
+		const columns = new Set(
+			(this.db.prepare('PRAGMA table_info(jobs)').all() as Array<Record<string, unknown>>).map((row) => String(row.name)),
+		);
+		if (!columns.has('job_number')) this.db.exec('ALTER TABLE jobs ADD COLUMN job_number INTEGER NOT NULL DEFAULT 0');
+		if (!columns.has('producer')) this.db.exec("ALTER TABLE jobs ADD COLUMN producer TEXT NOT NULL DEFAULT 'task'");
 	}
 
 	load(): JobRecord[] {
 		const rows = this.db.prepare('SELECT * FROM jobs').all() as Array<Record<string, unknown>>;
 		return rows.map((row) => ({
 			id: String(row.id),
+			jobNumber: Number(row.job_number) || 0,
+			producer: row.producer ? String(row.producer) : 'task',
 			parentSessionId: String(row.parent_session_id),
 			childSessionId: row.child_session_id ? String(row.child_session_id) : undefined,
 			agent: String(row.agent),
@@ -83,11 +92,13 @@ export class JobStore {
 	save(job: JobRecord): void {
 		this.db.prepare(`
 			INSERT INTO jobs (
-				id, parent_session_id, child_session_id, agent, description, prompt, state,
+				id, job_number, producer, parent_session_id, child_session_id, agent, description, prompt, state,
 				pause_requested, generation, queued_at, started_at, finished_at, settled_at,
 				delivered_at, consumed_at, result, error, retry_attempts, last_checkpoint_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(id) DO UPDATE SET
+				job_number=excluded.job_number,
+				producer=excluded.producer,
 				child_session_id=excluded.child_session_id,
 				state=excluded.state,
 				pause_requested=excluded.pause_requested,
@@ -102,7 +113,7 @@ export class JobStore {
 				retry_attempts=excluded.retry_attempts,
 				last_checkpoint_at=excluded.last_checkpoint_at
 		`).run(
-			job.id, job.parentSessionId, job.childSessionId ?? null, job.agent, job.description, job.prompt,
+			job.id, job.jobNumber, job.producer, job.parentSessionId, job.childSessionId ?? null, job.agent, job.description, job.prompt,
 			job.state, job.pauseRequested ? 1 : 0, job.generation, job.queuedAt,
 			job.startedAt ?? null, job.finishedAt ?? null, job.settledAt ?? null,
 			job.deliveredAt ?? null, job.consumedAt ?? null, job.result ?? null, job.error ?? null,

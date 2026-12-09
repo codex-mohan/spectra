@@ -9,7 +9,7 @@ vi.mock('@opentui/core', () => ({
 	},
 }));
 
-import { iconForCommand, iconForJob } from '../tui/utils/icons.js';
+import { iconForCommand, iconForJob, toolIcon } from '../tui/utils/icons.js';
 
 const previousNerdFont = process.env.SPECTRA_NERD_FONT;
 
@@ -74,5 +74,28 @@ describe('command icons', () => {
 		for (const id of ['builtin:new', 'builtin:doctor', 'template:x', 'skill:y', 'unknown']) {
 			expect(iconForCommand({ id })).toMatchObject({ color: expect.stringMatching(/^#/) });
 		}
+	});
+});
+
+describe('tool icons', () => {
+	it('uses the tool registry for reading and execution tools', () => {
+		process.env.SPECTRA_NERD_FONT = '1';
+		expect(toolIcon('read')).toEqual({ glyph: '\u{f05da}', color: '#7EC8D0' });
+		expect(toolIcon('bash').glyph).toBe('\u{f018d}');
+		expect(toolIcon('grep').glyph).toBe('\u{f0349}');
+	});
+
+	it('groups every browser action under the globe and mcp under the puzzle piece', () => {
+		process.env.SPECTRA_NERD_FONT = '1';
+		expect(toolIcon('browser_click').glyph).toBe('\u{f059f}');
+		expect(toolIcon('browser_observe').glyph).toBe('\u{f059f}');
+		expect(toolIcon('mcp__github__search').glyph).toBe('\u{f0431}');
+	});
+
+	it('falls back to plain glyphs without Nerd Font coverage', () => {
+		process.env.SPECTRA_NERD_FONT = '0';
+		expect(toolIcon('read')).toEqual({ glyph: '▤', color: '#7EC8D0' });
+		expect(toolIcon('browser_open')).toEqual({ glyph: '◎', color: '#7AA8F0' });
+		expect(toolIcon('unknown-tool')).toEqual({ glyph: '⚙', color: '#E0B890' });
 	});
 });

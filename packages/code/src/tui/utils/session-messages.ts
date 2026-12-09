@@ -108,6 +108,7 @@ export function sdkMessagesToChatMessages(data: {
 				role: 'user' as const,
 				content: content || '',
 				attachments,
+				metadata,
 				model: data.model,
 				...(hiddenSystem ? { hiddenSystem: true } : {}),
 				...(typeof metadata.meta === 'string' ? { meta: metadata.meta } : hiddenSystem ? { meta: 'LSP diagnostics' } : {}),

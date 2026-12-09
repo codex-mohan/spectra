@@ -5,6 +5,10 @@ export type JobTerminalState = Extract<JobState, 'completed' | 'failed' | 'cance
 
 export interface JobRecord {
 	id: string;
+	/** Stable monotonic number shown in the transcript (1, 2, 3…). */
+	jobNumber: number;
+	/** Producer that owns the job, e.g. task or bash. */
+	producer: string;
 	parentSessionId: string;
 	childSessionId?: string;
 	agent: string;
@@ -28,6 +32,7 @@ export interface JobRecord {
 export interface CreateJobInput {
 	id: string;
 	parentSessionId: string;
+	producer?: string;
 	childSessionId?: string;
 	agent: string;
 	description: string;
@@ -64,6 +69,8 @@ export class JobRegistry {
 	create(input: CreateJobInput): JobRecord {
 		const job: JobRecord = {
 			id: input.id,
+			jobNumber: Math.max(0, ...this.all().map((entry) => entry.jobNumber)) + 1,
+			producer: input.producer ?? input.agent,
 			parentSessionId: input.parentSessionId,
 			...(input.childSessionId ? { childSessionId: input.childSessionId } : {}),
 			agent: input.agent,
