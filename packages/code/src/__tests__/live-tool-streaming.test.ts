@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { getToolStreamingDisplay } from '../tools/index.js';
+import { toolIcon } from '../tui/utils/icons.js';
 import { isRecord, parseToolArguments, toolResultText } from '../tui/live-tool-streaming.js';
 import { renderMessageView } from '../tui/components/message.js';
 
@@ -127,7 +128,7 @@ describe('live tool streaming', () => {
 		});
 	});
 
-	it('keeps the exit badge on one line and truncates the description', () => {
+	it('keeps the tool glyph on the title line, not the command body', () => {
 		const view = renderMessageView({
 			msg: {
 				id: 'bash-exit',
@@ -146,9 +147,13 @@ describe('live tool streaming', () => {
 			props: elementProps(node),
 		}));
 		const exit = texts.find((text) => text.content.includes('Exit 0'));
-		const description = texts.find((text) => text.content === 'Live check of Cloudflare ports');
+		const title = texts.find((text) => text.content.includes('Bash'));
+		const description = texts.find((text) => text.content.includes('Live check of Cloudflare ports'));
+		const command = findIntrinsic(view, 'code');
 		expect(exit?.props).toMatchObject({ wrapMode: 'none', flexShrink: 0, paddingRight: 1 });
+		expect(title?.content).toContain(toolIcon('bash').glyph);
 		expect(description?.props).toMatchObject({ wrapMode: 'none', truncate: true });
+		expect(elementProps(command[0]).content).toBe('Get-Process');
 	});
 
 	it('shows the assistant footer only on the turn-ending message', () => {

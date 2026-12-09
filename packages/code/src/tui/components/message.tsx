@@ -1362,13 +1362,14 @@ export function renderMessageView({
 				>
 					<box flexDirection="row" justifyContent="space-between" alignItems="flex-start" paddingLeft={1} gap={1} overflow="hidden">
 						<box flexDirection="column" gap={1} flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
-							{description ? (
-								<text fg={c.subtext} attributes={2} wrapMode="none" truncate>
-									{description}
-								</text>
-							) : null}
+							<box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
+								<text fg={shellColor} flexShrink={0}>{shellVisual.glyph} Bash</text>
+								{description ? (
+									<text fg={c.dim} wrapMode="none" truncate flexShrink={1}>· {description}</text>
+								) : null}
+							</box>
 							<box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
-								<text fg={shellColor} flexShrink={0}>{shellVisual.glyph} </text>
+								<text fg={shellColor} flexShrink={0}>$ </text>
 								<code content={command} syntaxStyle={mdStyle} filetype="bash" streaming={!msg.toolArgumentsComplete} conceal={true} drawUnstyledText={false} flexShrink={1} />
 							</box>
 						</box>
