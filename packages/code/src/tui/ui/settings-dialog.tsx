@@ -260,7 +260,7 @@ export function SettingsDialog({ onClose, termWidth, termHeight, registerHandler
 	const listHeight = Math.max(3, Math.min(maxListHeight, Math.max(displayItems.length, sidebarRows)));
 	const chrome = 2 + 1 + (layout === 'tabs' ? 2 : 0) + 2 + editorHeight + 2;
 	const mh = Math.min(termHeight - 2, chrome + listHeight + 2);
-	const mt = Math.max(0, Math.floor((termHeight - mh) / 3));
+	const mt = Math.max(0, Math.floor((termHeight - mh) / 2));
 	const innerW = Math.max(1, mw - 4);
 	const selectedDisplay = displayItems.findIndex((item) => item.type === 'row' && item.index === selected);
 	const window = getCenteredWindow(displayItems.length, selectedDisplay < 0 ? 0 : selectedDisplay, listHeight);

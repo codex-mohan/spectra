@@ -107,7 +107,7 @@ export function SkillsDialog({ onClose, termWidth, termHeight, registerHandler, 
 	const mw = Math.min(70, termWidth - 4);
 	const ml = Math.floor((termWidth - mw) / 2);
 	const mh = Math.min(22, termHeight - 2);
-	const mt = Math.max(0, Math.floor((termHeight - mh) / 3));
+	const mt = Math.max(0, Math.floor((termHeight - mh) / 2));
 	const innerW = mw - 4;
 	const listH = Math.max(1, mh - 6);
 	const itemCount = tab === 'pending' ? pending.length : allSkills.length;

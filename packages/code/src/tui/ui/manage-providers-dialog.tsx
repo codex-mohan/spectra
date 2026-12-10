@@ -728,7 +728,7 @@ export function ManageProvidersDialog(props: {
 		termHeight - 2,
 		CHROME_ROWS + (mode === 'add' || mode === 'edit' ? Math.max(6, formRowsEstimate) : Math.max(4, listBodyRows)),
 	);
-	const mt = Math.max(0, Math.floor((termHeight - modalHeight) / 3));
+	const mt = Math.max(0, Math.floor((termHeight - modalHeight) / 2));
 
 	const listWindow = getCenteredWindow(
 		entries.length,

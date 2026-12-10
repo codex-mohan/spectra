@@ -108,7 +108,6 @@ export function ContextUsageDialog({
 			termHeight={termHeight}
 			width={wide ? 94 : 58}
 			height={height}
-			top="upper"
 			title="Context Usage"
 			footer={<text fg={c.dim}>esc/enter close</text>}
 		>

@@ -42,7 +42,6 @@ export function UpdateDialog({
 			termHeight={termHeight}
 			width={52}
 			height={11}
-			top="upper"
 			title="Update Available"
 			footer={
 				<>

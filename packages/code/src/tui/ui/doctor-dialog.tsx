@@ -81,7 +81,6 @@ export function DoctorDialog({
 			termHeight={termHeight}
 			width={68}
 			height={Math.min(32, termHeight - 4)}
-			top="upper"
 			title={errorCount > 0 ? `✗ ${errorCount} required checks failed` : warningCount > 0 ? `! ${warningCount} warning${warningCount === 1 ? '' : 's'}` : '✓ All checks passed'}
 			titleColor={errorCount > 0 ? c.error : warningCount > 0 ? c.warn : c.success}
 			rightHint={undefined}

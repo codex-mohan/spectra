@@ -88,7 +88,6 @@ export function SessionStatsDialog({
 			termHeight={termHeight}
 			width={64}
 			height={height}
-			top="upper"
 			title="Session Stats"
 			footer={<text fg={c.dim}>esc/enter close</text>}
 		>

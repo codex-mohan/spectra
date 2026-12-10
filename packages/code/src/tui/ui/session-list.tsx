@@ -70,13 +70,13 @@ export function SessionList(props: SessionListProps) {
 		);
 	}, [store, filter, refreshKey]);
 
-	const listRows = Math.max(3, Math.min(Math.max(sessions.length, 3), termHeight - 12));
-	const modalWidth = Math.max(24, Math.min(84, termWidth - 4));
+	const listRows = Math.max(2, Math.min(Math.max(sessions.length, 2), termHeight - 12));
+	const modalWidth = Math.max(24, Math.min(64, termWidth - 4));
 	const modalHeight = Math.min(termHeight - 2, 10 + listRows);
 	const ml = Math.max(0, Math.floor((termWidth - modalWidth) / 2));
-	const mt = Math.max(0, Math.floor((termHeight - modalHeight) / 3));
+	const mt = Math.max(0, Math.floor((termHeight - modalHeight) / 2));
 	const contentWidth = Math.max(12, modalWidth - 6);
-	const wide = contentWidth >= 64;
+	const wide = contentWidth >= 56;
 
 	useEffect(() => {
 		if (scrollRef.current && sessions[sel]) scrollRef.current.scrollChildIntoView?.(sessions[sel].id);
@@ -171,11 +171,11 @@ export function SessionList(props: SessionListProps) {
 				<box width={1} flexShrink={0} backgroundColor={isSelected ? c.accent : undefined} />
 				<text fg={isSelected ? c.accent : c.dim}>{isSelected ? '▸' : ' '}</text>
 				<text fg={isSelected ? c.text : c.subtext} overflow="hidden" wrapMode="none" flexGrow={1}>
-					{truncateMenuText(session.title, wide ? contentWidth - 30 : contentWidth - 16)}
+					{truncateMenuText(session.title, wide ? contentWidth - 34 : contentWidth - 16)}
 				</text>
 				{wide && (
 					<text fg={c.dim} flexShrink={0}>
-						{truncateMenuText(session.model, 20)}
+						{truncateMenuText(session.model, 16)}
 					</text>
 				)}
 				<text fg={c.dim} flexShrink={0}>
@@ -274,7 +274,7 @@ export function SessionList(props: SessionListProps) {
 				</box>
 				<box height={listRows} flexDirection="column" paddingX={1} overflow="hidden" flexShrink={0}>
 					{sessions.length === 0 ? (
-						<box flexGrow={1} flexDirection="column" alignItems="center" justifyContent="center" gap={1}>
+						<box flexGrow={1} flexDirection="column" alignItems="center" justifyContent="center">
 							<text fg={c.subtext} attributes={1}>{filter ? 'No matching sessions' : 'No sessions yet'}</text>
 							<text fg={c.dim}>{filter ? 'Esc clears the filter' : 'Start a conversation to save one here'}</text>
 						</box>
@@ -294,7 +294,7 @@ export function SessionList(props: SessionListProps) {
 				<box height={1} paddingX={2} flexShrink={0}>
 					<text fg={c.border}>{'─'.repeat(Math.max(0, contentWidth))}</text>
 				</box>
-				<box height={1} paddingX={2} flexShrink={0}>
+				<box height={1} paddingX={2} flexShrink={0} justifyContent="center" flexDirection="row">
 					<text fg={confirmDelete ? c.error : c.dim} wrapMode="none" overflow="hidden">
 						{hint}
 					</text>

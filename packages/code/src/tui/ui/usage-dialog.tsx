@@ -164,7 +164,6 @@ export function UsageDialog({ onClose, termWidth, termHeight, registerHandler, a
 			termHeight={termHeight}
 			width={76}
 			height={height}
-			top="upper"
 			title="Coding Plan Usage"
 			footer={(
 				<box flexDirection="row" gap={2}>
