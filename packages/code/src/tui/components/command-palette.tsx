@@ -68,8 +68,8 @@ export function CommandPalette(props: CommandPaletteProps) {
 		return { rows: r, selectedRowIndex };
 	}, [items, selected, mw]);
 
-	const listH = Math.max(1, Math.min(rows.length, termHeight - 10));
-	const mh = Math.min(termHeight - 4, 6 + listH);
+	const mh = Math.min(22, termHeight - 4);
+	const listH = Math.max(1, mh - 6);
 	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
 
 	const visibleWindow = getCenteredWindow(rows.length, selectedRowIndex, listH);
