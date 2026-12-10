@@ -1003,6 +1003,7 @@ export function ManageProvidersDialog(props: {
 						<text fg={issueCount === 0 ? c.success : c.dim}>{issueCount === 0 ? '✓ ready' : ''}</text>
 					)}
 				</box>
+				<box height={1} flexShrink={0} />
 			</box>
 		</box>
 	);

@@ -92,6 +92,7 @@ export function PluginsDialog({ onClose, termWidth, termHeight, registerHandler,
 					<text fg={c.dim}>{plugins.length} discovered</text>
 					<text fg={c.dim}>esc</text>
 				</box>
+				<box height={1} flexShrink={0} />
 			</box>
 		</box>
 	);

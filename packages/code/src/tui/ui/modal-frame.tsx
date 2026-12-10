@@ -37,9 +37,9 @@ export function ModalFrame({
 	// Callers size against the content area. The shell grows by the border so
 	// existing innerWidth/height arithmetic stays valid.
 	const requestedWidth = Math.max(8, Math.min(width, termWidth - 6));
-	const requestedHeight = Math.max(6, Math.min(height, termHeight - 4));
+	const requestedHeight = Math.max(6, Math.min(height, termHeight - 5));
 	const modalWidth = requestedWidth + 2;
-	const modalHeight = requestedHeight + 2;
+	const modalHeight = requestedHeight + 3;
 	const modalLeft = Math.max(0, Math.floor((termWidth - modalWidth) / 2));
 	const modalTop =
 		top === 'upper'
@@ -88,11 +88,13 @@ export function ModalFrame({
 					</>
 				)}
 				{body}
+				<box flexGrow={1} />
 				{footer !== undefined && (
 					<box paddingX={2} paddingTop={1} flexDirection="row" justifyContent={footerJustify} flexShrink={0}>
 						{footer}
 					</box>
 				)}
+				<box height={1} flexShrink={0} />
 			</box>
 		</box>
 	);

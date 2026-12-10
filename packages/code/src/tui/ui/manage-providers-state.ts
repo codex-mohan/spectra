@@ -18,7 +18,7 @@ export type ProviderFormErrors = {
 
 export type ProvidersLayout = 'split' | 'stack';
 
-export const CHROME_ROWS = 9;
+export const CHROME_ROWS = 10;
 
 /** The id used on disk and in the provider registry. */
 export function normalizeProviderId(raw: string): string {

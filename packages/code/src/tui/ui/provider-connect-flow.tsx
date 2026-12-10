@@ -66,9 +66,9 @@ function SelectDialog(props: {
 	// should not open as a twenty-row empty panel.
 	const mw = Math.min(66, termWidth - 4);
 	const ml = Math.max(0, Math.floor((termWidth - mw) / 2));
-	const mh = Math.min(termHeight - 4, Math.max(12, filtered.length + 7));
+	const mh = Math.min(termHeight - 4, Math.max(13, filtered.length + 8));
 	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
-	const listH = Math.max(3, mh - 7);
+	const listH = Math.max(3, mh - 8);
 
 	useEffect(() => {
 		if (!scrollRef.current || !filtered[sel]) return;
@@ -225,11 +225,12 @@ function SelectDialog(props: {
 						)}
 					</box>
 				</scrollbox>
-				<box height={2} paddingX={2} paddingTop={1} flexDirection="row" justifyContent="center">
+				<box height={2} paddingX={2} paddingTop={1} flexDirection="row" justifyContent="center" flexShrink={0}>
 					<text fg={c.dim}>
 						{'\u2191\u2193'} navigate · {'\u23CE'} select · esc close
 					</text>
 				</box>
+				<box height={1} flexShrink={0} />
 			</box>
 		</box>
 	);

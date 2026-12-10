@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { c } from '../theme.js';
 import { listProviders } from '@mohanscodex/spectra-ai';
 import { loadConfig } from '../../services/config.js';
@@ -13,7 +13,7 @@ export interface ModelSwitcherProps {
 	termHeight: number;
 	onModelSelected: (modelId: string, providerId: string) => void;
 	onClose: () => void;
-	registerHandler: (fn: ((key: any) => void) | null) => void;
+	registerHandler: (fn: ((key: unknown) => void) | null) => void;
 }
 
 export interface ModelEntry {
@@ -21,6 +21,34 @@ export interface ModelEntry {
 	name: string;
 	provider: string;
 	providerName: string;
+}
+
+interface DialogKey {
+	name: string;
+	ctrl?: boolean;
+	meta?: boolean;
+}
+
+interface ScrollChild {
+	id?: string;
+	y: number;
+}
+
+interface ScrollBoxHandle {
+	y?: number;
+	height?: number;
+	scrollChildIntoView?: (id: string) => void;
+	scrollBy?: (offset: number) => void;
+	getChildren?: () => ScrollChild[];
+}
+
+function asDialogKey(value: unknown): DialogKey | null {
+	if (!value || typeof value !== 'object' || !('name' in value) || typeof value.name !== 'string') return null;
+	return {
+		name: value.name,
+		ctrl: 'ctrl' in value && typeof value.ctrl === 'boolean' ? value.ctrl : undefined,
+		meta: 'meta' in value && typeof value.meta === 'boolean' ? value.meta : undefined,
+	};
 }
 
 export function isProviderConnected(providerId: string, customProviders?: Record<string, { apiKey?: string }>): boolean {
@@ -48,7 +76,7 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 	const [allModels, setAllModels] = useState<ModelEntry[]>([]);
 	const [filter, setFilter] = useState('');
 	const [sel, setSel] = useState(0);
-	const scrollRef = useRef<any>(null);
+	const scrollRef = useRef<ScrollBoxHandle | null>(null);
 
 	useEffect(() => {
 		const cfg = loadConfig();
@@ -101,8 +129,15 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 	}, [filter, allModels]);
 
 	useEffect(() => {
-		registerHandler((key: any) => {
+		registerHandler((rawKey) => {
+			const key = asDialogKey(rawKey);
+			if (!key || key.ctrl || key.meta) return;
 			if (key.name === 'escape') {
+				if (filter) {
+					setFilter('');
+					setSel(0);
+					return;
+				}
 				onClose();
 				return;
 			}
@@ -110,36 +145,19 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 				if (filtered.length > 0 && filtered[sel]) {
 					onModelSelected(filtered[sel].id, filtered[sel].provider);
 					onClose();
-					return;
 				}
 				return;
 			}
 			if (key.name === 'up') {
-				setSel((p) => (p > 0 ? p - 1 : filtered.length - 1));
+				setSel((previous) => (previous > 0 ? previous - 1 : Math.max(0, filtered.length - 1)));
 				return;
 			}
 			if (key.name === 'down') {
-				setSel((p) => (p < filtered.length - 1 ? p + 1 : 0));
-				return;
-			}
-			if (key.name === 'backspace') {
-				setFilter((p) => p.slice(0, -1));
-				setSel(0);
-				return;
-			}
-			if (key.name === 'space' && !key.ctrl && !key.meta) {
-				setFilter((p) => p + ' ');
-				setSel(0);
-				return;
-			}
-			if (key.name.length === 1 && !key.ctrl && !key.meta) {
-				setFilter((p) => p + key.name);
-				setSel(0);
-				return;
+				setSel((previous) => (previous < filtered.length - 1 ? previous + 1 : 0));
 			}
 		});
 		return () => registerHandler(null);
-	}, [filtered, sel, onModelSelected, onClose, registerHandler]);
+	}, [filter, filtered, sel, onModelSelected, onClose, registerHandler]);
 
 	useEffect(() => {
 		const el = scrollRef.current;
@@ -148,14 +166,14 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 		}
 	}, [sel, filtered]);
 
-	const mw = Math.min(64, termWidth - 4);
-	const ml = Math.floor((termWidth - mw) / 2);
-	const mh = Math.min(22, termHeight - 4);
+	const mw = Math.min(66, termWidth - 4);
+	const ml = Math.max(0, Math.floor((termWidth - mw) / 2));
+	const mh = Math.min(termHeight - 4, Math.max(13, filtered.length + 9));
 	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
-	const listH = mh - 5;
+	const listH = Math.max(3, mh - 8);
 
 	const rows = useMemo(() => {
-		const r: any[] = [];
+		const r: ReactNode[] = [];
 		let prevProvider = '';
 		for (let i = 0; i < filtered.length; i++) {
 			const m = filtered[i];
@@ -179,10 +197,13 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 					paddingX={1}
 					backgroundColor={isSelected ? c.bgSelect : c.bgCard}
 					flexDirection="row"
-					justifyContent="space-between"
 					alignItems="center"
+					gap={1}
+					onMouseDown={() => setSel(i)}
 				>
-					<text fg={isSelected ? c.accent : c.text} overflow="hidden" wrapMode="none" flexGrow={1} paddingLeft={1}>
+					<box width={1} flexShrink={0} backgroundColor={isSelected ? c.accent : undefined} />
+					<text fg={isSelected ? c.accent : c.dim}>{isSelected ? '▸' : ' '}</text>
+					<text fg={isSelected ? c.text : c.subtext} overflow="hidden" wrapMode="none" flexGrow={1}>
 						{m.name}
 					</text>
 					<text fg={c.dim} flexShrink={0}>
@@ -196,7 +217,19 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 
 	return (
 		<box position="absolute" left={0} right={0} top={0} bottom={0} backgroundColor={c.bgOverlay}>
-			<box position="absolute" left={ml} top={mt} width={mw} height={mh} backgroundColor={c.bgCard}>
+			<box
+				position="absolute"
+				left={ml}
+				top={mt}
+				width={mw}
+				height={mh}
+				backgroundColor={c.bgCard}
+				border
+				borderStyle="rounded"
+				borderColor={c.border}
+				flexDirection="column"
+				overflow="hidden"
+			>
 				<box
 					paddingX={2}
 					paddingTop={1}
@@ -204,20 +237,39 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 					justifyContent="space-between"
 					alignItems="center"
 					height={2}
+					flexShrink={0}
 				>
-					<box flexDirection="row" gap={1}>
+					<box flexDirection="row" gap={1} flexGrow={1} height={1}>
 						<text fg={c.accent}>{'>'}</text>
-						<text fg={c.text}>{filter || 'Search models...'}</text>
+						<box flexGrow={1} height={1}>
+							<input
+								key="model-search"
+								placeholder="Search models..."
+								value={filter}
+								focused={true}
+								textColor={c.text}
+								placeholderColor={c.dim}
+								cursorColor={c.accent}
+								cursorStyle={{ style: 'line', blinking: true }}
+								selectionBg={c.bgSelect}
+								selectionFg={c.text}
+								keyBindings={[{ name: 'a', ctrl: true, action: 'select-all' }]}
+								onInput={(next: string) => {
+									setFilter(next);
+									setSel(0);
+								}}
+							/>
+						</box>
 					</box>
 					<box flexDirection="row" height={1}>
 						<text fg={c.dim}>esc</text>
 					</box>
 				</box>
-				<box height={1} paddingX={2}>
-					<text fg={c.border}>{'─'.repeat(mw - 4)}</text>
+				<box height={1} paddingX={2} flexShrink={0}>
+					<text fg={c.border}>{'─'.repeat(Math.max(0, mw - 6))}</text>
 				</box>
 				<scrollbox
-					ref={(r: any) => {
+					ref={(r: ScrollBoxHandle | null) => {
 						scrollRef.current = r;
 					}}
 					paddingX={1}
@@ -235,11 +287,12 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 						)}
 					</box>
 				</scrollbox>
-				<box height={2} paddingX={2} paddingTop={1} flexDirection="row" justifyContent="center">
+				<box height={2} paddingX={2} paddingTop={1} flexDirection="row" justifyContent="center" flexShrink={0}>
 					<text fg={c.dim}>
 						{'\u2191\u2193'} navigate · {'\u23CE'} select · esc close
 					</text>
 				</box>
+				<box height={1} flexShrink={0} />
 			</box>
 		</box>
 	);
