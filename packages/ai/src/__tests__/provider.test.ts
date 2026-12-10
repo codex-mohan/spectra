@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { registerProvider, getProvider, listProviders, stream, getModels } from '../registry.js';
+import { registerProvider, unregisterProvider, getProvider, listProviders, stream, getModels } from '../registry.js';
 import { createAnthropicProvider } from '../providers/anthropic.js';
 import { createOpenAICompletionsProvider } from '../providers/openai-completions.js';
 import {
@@ -32,6 +32,15 @@ describe('Provider Registry', () => {
 	it('should return undefined for unknown provider', () => {
 		const provider = getProvider('unknown');
 		expect(provider).toBeUndefined();
+	});
+
+	it('should remove a provider from lookup', () => {
+		const provider = { ...createAnthropicProvider(), name: 'temporary-test-provider' };
+		registerProvider(provider);
+		expect(getProvider('temporary-test-provider')).toBeDefined();
+		expect(unregisterProvider('temporary-test-provider')).toBe(true);
+		expect(getProvider('temporary-test-provider')).toBeUndefined();
+		expect(unregisterProvider('temporary-test-provider')).toBe(false);
 	});
 });
 

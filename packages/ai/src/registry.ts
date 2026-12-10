@@ -88,6 +88,11 @@ export function registerProvider(provider: Provider): void {
 	providers.set(provider.name, provider);
 }
 
+/** Remove a provider so a later lookup fails instead of using stale state. */
+export function unregisterProvider(name: string): boolean {
+	return providers.delete(name);
+}
+
 export function getProvider(name: string): Provider | undefined {
 	return lookupProvider(name);
 }

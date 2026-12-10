@@ -4,7 +4,7 @@
 
 ## Source
 
-- Entry: `packages/ai/src/registry.ts` — provider map, `registerProvider`/`getProvider`/`listProviders`, model listing and discovery, `stream()` and `complete()`.
+- Entry: `packages/ai/src/registry.ts` — provider map, `registerProvider`/`unregisterProvider`/`getProvider`/`listProviders`, model listing and discovery, `stream()` and `complete()`.
 - Types: `packages/ai/src/types.ts` — `Model`, `Context`, `StreamOptions`, `AssistantMessage`, `AssistantMessageEvent`, `Usage`, `ProviderErrorDetails`.
 - Built-ins: `packages/ai/src/providers/register-builtins.ts` — `initProviders()` registers every bundled provider at import time.
 - Transports:
@@ -19,7 +19,7 @@
 
 ## Registration / gating
 
-- `registerProvider(provider)` writes into a module-level `Map<string, Provider>` keyed by `provider.name`; re-registering the same name overwrites it.
+- `registerProvider(provider)` writes into a module-level `Map<string, Provider>` keyed by `provider.name`; re-registering the same name overwrites it. `unregisterProvider(name)` deletes the entry and reports whether it existed, so callers can drop stale providers without restarting.
 - Lookups are alias-aware: `getProvider`, `getModels`, `discoverProviderModels`, and `stream` resolve canonical `openai` to `openai-responses` when `model.api === 'openai-responses'` and to `openai-completions` otherwise. A directly registered name always wins, and `listProviders()` still reports only registered ids so UI provider lists do not duplicate OpenAI.
 - `initProviders()` is called at the bottom of `register-builtins.ts`, so importing the package registers: `anthropic`, `openai-completions`, `openai-responses`, `openrouter`, `openai-codex`, and native `google` and `google-vertex` transports, and OpenAI-compatible wrappers for `groq`, `xai`, `deepseek`, `mistral`, `cerebras`, `fireworks-ai`, `togetherai`, `perplexity`, `cohere`, `novita-ai`, `moonshotai`, `chutes`, `minimax`, `huggingface`, `nvidia`, `zai`, `github-copilot`, `digitalocean`, `snowflake-cortex`, coding-plan variants, `opencode-go`/`opencode-zen`, and local runtimes (`ollama`, `lm-studio`, `llama-cpp`, `vllm`, `sglang`) whose base URLs come from `OLLAMA_BASE_URL` and friends.
 - Enabled by: the `provider` string on `Model`. There is no separate enable flag; a provider without a model is simply unused.

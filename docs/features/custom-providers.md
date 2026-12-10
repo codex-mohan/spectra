@@ -15,13 +15,14 @@
   - `packages/code/src/services/snowflake-cortex-auth.ts` — browser PKCE on an ephemeral port.
 - Header derivation: `packages/code/src/services/model-service.ts` — `resolveProviderHeaders` (line 146), `buildDiscoveryContext` (line 55), `opencodeGatewayHeaders` (line 43).
 - Connection test: `packages/code/src/services/provider-connection.ts` — `isCredentialConnected` (line 7).
-- UI: `packages/code/src/tui/app.tsx:99-104` (registration at startup), `packages/code/src/tui/ui/manage-providers-dialog.tsx` (custom provider form, `saveProvidersToConfig`), `packages/code/src/tui/ui/provider-dialog.tsx` (login dispatch, `OAUTH_PROVIDER_IDS` line 227).
+- UI: `packages/code/src/tui/app.tsx:99-104` (registration at startup), `packages/code/src/tui/ui/manage-providers-dialog.tsx` (responsive split/stack manager, add/edit form, delete confirmation), `packages/code/src/tui/ui/manage-providers-state.ts` (normalization, validation, config building, filtering, layout), `packages/code/src/tui/ui/provider-dialog.tsx` (login dispatch, `OAUTH_PROVIDER_IDS` line 227).
 - Refresh: `packages/code/src/services/usage-store.ts:711-765` — `refreshedCredential`.
 
 ## Registration / gating
 
 - `App` calls `loadConfig()` and `registerAllCustomProviders(cfg.providers)` in a `useState` initializer (`app.tsx:99-104`); entries with `enabled === false` are skipped (`custom-providers.ts:330`). Registration overwrites any provider already registered under the same id.
-- `ManageProvidersDialog` calls `registerCustomProvider` immediately on save and writes the whole `providers` object to the global `spectra.json` (`manage-providers-dialog.tsx:14-25`, `92-94`).
+- `ManageProvidersDialog` calls `registerCustomProvider` immediately on save, calls `unregisterProvider` when a provider is disabled or deleted, and writes the whole `providers` object to the global `spectra.json`. Saving refuses to overwrite a `spectra.json` that is not valid JSON.
+- The manager keeps the active registry in sync: delete and disable remove the id from `listProviders()` at once instead of waiting for restart.
 - Bundled OAuth-backed providers are registered by `packages/ai/src/providers/register-builtins.ts` (`github-copilot`, `digitalocean`, `snowflake-cortex`, `openai-codex`).
 - Enabled by: presence in `providers`; the runtime selects a provider only when `model.provider` matches its id. No separate enable flag beyond `enabled`.
 - Permission profile: network. No permission check runs for provider calls.
@@ -91,7 +92,7 @@
 ## Limitations
 
 - Custom providers speak Chat Completions only; `listModels` never discovers remote models, and no OAuth credential is consulted for a custom id.
-- The TUI form exposes only id, name, base URL, API key, and up to three model ids; headers and context windows are config-file only.
+- The TUI form edits id, name, base URL, API key, an arbitrary number of model ids, and the enabled flag. `headers`, `contextWindow`, and `maxOutput` remain config-file only, though existing per-model metadata is preserved on edit.
 - OAuth refresh runs only while fetching usage reports, not before inference; an expired OAuth credential silently yields no `Authorization` header.
 - DigitalOcean's implicit grant issues no refresh token, so its credential must be re-created by logging in again.
 - GitHub Copilot login hardcodes `github.com`; `OauthCredential.enterpriseUrl` is declared but never written by any flow.
@@ -103,6 +104,8 @@
 - `packages/code/src/__tests__/custom-providers.test.ts` — `normalizeOpenAIBaseUrl` strips `/chat/completions`, `/responses`, and trailing slashes.
 - `packages/code/src/__tests__/provider-auth.test.ts` — PKCE authorize URL, ChatGPT account-id extraction from JWT claims, cancellation before the callback server starts, callback-page escaping and self-containment, `getAuthKey` freshness rules.
 - `packages/code/src/__tests__/provider-dialog.test.ts` — `isCredentialConnected` for API keys, OAuth expiry, custom keys, and well-known credentials.
+- `packages/code/src/__tests__/manage-providers.test.ts` — id normalization, required/invalid fields, built-in and saved-id collisions, duplicate/whitespace model ids, preservation of headers and per-model metadata, empty model lists, filtering, and split/stack layout thresholds.
+- `packages/ai/src/__tests__/provider.test.ts` — registry register/lookup plus `unregisterProvider` removal.
 - `packages/code/src/__tests__/model-service.test.ts` — discovery context and provider headers (Codex account header, gateway `User-Agent`, local no-auth).
 
 ## Related

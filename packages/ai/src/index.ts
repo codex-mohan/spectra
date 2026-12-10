@@ -1,5 +1,5 @@
 export { EventStream, AssistantMessageEventStream } from './event-stream.js';
-export { stream, complete, registerProvider, getProvider, listProviders, getModels, discoverProviderModels, isDiscoveryFailure, isDiscoveryAuthRejection } from './registry.js';
+export { stream, complete, registerProvider, unregisterProvider, getProvider, listProviders, getModels, discoverProviderModels, isDiscoveryFailure, isDiscoveryAuthRejection } from './registry.js';
 export type {
 	StreamFunction,
 	Provider,

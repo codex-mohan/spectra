@@ -52,11 +52,6 @@ function SelectDialog(props: {
 	registerHandler: (fn: KeyHandler | null) => void;
 }) {
 	const { items, placeholder, onSelect, onCancel, termWidth, termHeight, registerHandler } = props;
-	const mw = Math.min(64, termWidth - 4);
-	const ml = Math.floor((termWidth - mw) / 2);
-	const mh = Math.min(22, termHeight - 4);
-	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
-	const listH = mh - 5;
 	const [filter, setFilter] = useState('');
 	const [sel, setSel] = useState(0);
 	const scrollRef = useRef<ScrollBoxHandle | null>(null);
@@ -66,6 +61,14 @@ function SelectDialog(props: {
 		if (!q) return items;
 		return items.filter((i) => i.name.toLowerCase().includes(q) || i.id.includes(q) || i.desc.includes(q));
 	}, [filter, items]);
+
+	// Size to the result set, then clamp to the terminal. A two-item model list
+	// should not open as a twenty-row empty panel.
+	const mw = Math.min(66, termWidth - 4);
+	const ml = Math.max(0, Math.floor((termWidth - mw) / 2));
+	const mh = Math.min(termHeight - 4, Math.max(12, filtered.length + 7));
+	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
+	const listH = Math.max(3, mh - 7);
 
 	useEffect(() => {
 		if (!scrollRef.current || !filtered[sel]) return;
@@ -85,6 +88,11 @@ function SelectDialog(props: {
 	useEffect(() => {
 		registerHandler((key) => {
 			if (key.name === 'escape') {
+				if (filter) {
+					setFilter('');
+					setSel(0);
+					return;
+				}
 				onCancel();
 				return;
 			}
@@ -103,24 +111,9 @@ function SelectDialog(props: {
 				setSel((p) => (p < filtered.length - 1 ? p + 1 : 0));
 				return;
 			}
-			if (key.name === 'backspace') {
-				setFilter((p) => p.slice(0, -1));
-				setSel(0);
-				return;
-			}
-			if (key.name === 'space' && !key.ctrl && !key.meta) {
-				setFilter((p) => p + ' ');
-				setSel(0);
-				return;
-			}
-			if (key.name.length === 1 && !key.ctrl && !key.meta) {
-				setFilter((p) => p + key.name);
-				setSel(0);
-				return;
-			}
 		});
 		return () => registerHandler(null);
-	}, [filtered, sel, onSelect, onCancel, registerHandler]);
+	}, [filter, filtered, sel, onSelect, onCancel, registerHandler]);
 
 	// Build rows — items are pre-sorted by category so each header appears once.
 	const rows: ReactNode[] = [];
@@ -169,6 +162,11 @@ function SelectDialog(props: {
 				width={mw}
 				height={mh}
 				backgroundColor={c.bgCard}
+				border
+				borderStyle="rounded"
+				borderColor={c.border}
+				flexDirection="column"
+				overflow="hidden"
 			>
 				<box
 					paddingX={2}
@@ -177,17 +175,36 @@ function SelectDialog(props: {
 					justifyContent="space-between"
 					alignItems="center"
 					height={2}
+					flexShrink={0}
 				>
-					<box flexDirection="row" gap={1}>
+					<box flexDirection="row" gap={1} flexGrow={1} height={1}>
 						<text fg={c.accent}>{'>'}</text>
-						<text fg={c.text}>{filter || placeholder}</text>
+						<box flexGrow={1} height={1}>
+							<input
+								key="provider-search"
+								placeholder={placeholder}
+								value={filter}
+								focused={true}
+								textColor={c.text}
+								placeholderColor={c.dim}
+								cursorColor={c.accent}
+								cursorStyle={{ style: 'line', blinking: true }}
+								selectionBg={c.bgSelect}
+								selectionFg={c.text}
+								keyBindings={[{ name: 'a', ctrl: true, action: 'select-all' }]}
+								onInput={(next: string) => {
+									setFilter(next);
+									setSel(0);
+								}}
+							/>
+						</box>
 					</box>
 					<box flexDirection="row" height={1}>
 						<text fg={c.dim}>esc</text>
 					</box>
 				</box>
-				<box height={1} paddingX={2}>
-					<text fg={c.border}>{'─'.repeat(mw - 4)}</text>
+				<box height={1} paddingX={2} flexShrink={0}>
+					<text fg={c.border}>{'─'.repeat(Math.max(0, mw - 6))}</text>
 				</box>
 				<scrollbox
 					ref={(r: ScrollBoxHandle | null) => {
@@ -253,14 +270,15 @@ function ApiKeyDialog(props: {
 	header?: string;
 }) {
 	const { providerName, providerId, onSubmit, onCancel, termWidth, termHeight, registerHandler, allowEmpty, defaultKey, header } = props;
-	const mw = Math.min(64, termWidth - 4);
-	const ml = Math.floor((termWidth - mw) / 2);
-	const mh = 10;
-	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
+	const mw = Math.min(66, termWidth - 4);
+	const ml = Math.max(0, Math.floor((termWidth - mw) / 2));
 	const [busy, setBusy] = useState(false);
 	const [done, setDone] = useState(false);
 	const [err, setErr] = useState('');
 	const keyDoneRef = useRef(false);
+	const statusRows = (done ? 1 : 0) + (busy && !done ? 1 : 0) + (err ? 1 : 0);
+	const mh = Math.min(termHeight - 4, 11 + statusRows * 2);
+	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
 
 	useEffect(() => {
 		registerHandler((key) => {
@@ -298,9 +316,13 @@ function ApiKeyDialog(props: {
 				width={mw}
 				height={mh}
 				backgroundColor={c.bgCard}
+				border
+				borderStyle="rounded"
+				borderColor={c.border}
 				padding={2}
 				flexDirection="column"
 				gap={1}
+				overflow="hidden"
 			>
 				<text fg={c.accent} attributes={1}>
 					{header ? `${header} · ` : ''}{providerName} API Key
@@ -314,6 +336,13 @@ function ApiKeyDialog(props: {
 							placeholder={defaultKey || 'sk-...'}
 							onSubmit={(v) => handleSubmit(String(v))}
 							focused={true}
+							textColor={c.text}
+							focusedBackgroundColor={c.bgSelect}
+							placeholderColor={c.dim}
+							cursorColor={c.accent}
+							cursorStyle={{ style: 'line', blinking: true }}
+							selectionBg={c.bgSelect}
+							selectionFg={c.text}
 						/>
 					</box>
 				</box>
@@ -338,8 +367,8 @@ function OAuthLoginDialog(props: {
 	header?: string;
 }) {
 	const { providerName, providerId, loginType, account, onSuccess, onCancel, termWidth, termHeight, registerHandler, header } = props;
-	const mw = Math.min(72, termWidth - 4);
-	const mh = 14;
+	const mw = Math.min(74, termWidth - 4);
+	const mh = Math.min(termHeight - 4, 18);
 	const ml = Math.floor((termWidth - mw) / 2);
 	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
 	const [authInfo, setAuthInfo] = useState<AuthInfo | null>(null);
@@ -431,15 +460,23 @@ function OAuthLoginDialog(props: {
 				width={mw}
 				height={mh}
 				backgroundColor={c.bgCard}
+				border
+				borderStyle="rounded"
+				borderColor={c.border}
 				padding={2}
 				flexDirection="column"
 				gap={1}
+				overflow="hidden"
 			>
 				<text fg={c.accent} attributes={1}>{header ? `${header} · ` : ''}{providerName} OAuth</text>
 				{authInfo ? (
 					<>
 						<text fg={c.text}>{authInfo.instructions ?? 'Open this authorization URL:'}</text>
-						<text fg={c.accent} wrapMode="word"><a href={authInfo.url}>{authInfo.url}</a></text>
+						<box height={3}>
+							<scrollbox scrollY={true} scrollbarOptions={{ visible: false }}>
+								<text fg={c.accent} wrapMode="word"><a href={authInfo.url}>{authInfo.url}</a></text>
+							</scrollbox>
+						</box>
 					</>
 				) : (
 					<text fg={c.dim}>Requesting authorization URL...</text>
@@ -462,9 +499,9 @@ function SnowflakeAccountDialog(props: {
 	header?: string;
 }) {
 	const { providerName, onSubmit, onCancel, termWidth, termHeight, registerHandler, header } = props;
-	const mw = Math.min(64, termWidth - 4);
-	const ml = Math.floor((termWidth - mw) / 2);
-	const mh = 10;
+	const mw = Math.min(66, termWidth - 4);
+	const ml = Math.max(0, Math.floor((termWidth - mw) / 2));
+	const mh = Math.min(termHeight - 4, 13);
 	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
 
 	useEffect(() => {
@@ -483,9 +520,13 @@ function SnowflakeAccountDialog(props: {
 				width={mw}
 				height={mh}
 				backgroundColor={c.bgCard}
+				border
+				borderStyle="rounded"
+				borderColor={c.border}
 				padding={2}
 				flexDirection="column"
 				gap={1}
+				overflow="hidden"
 			>
 				<text fg={c.accent} attributes={1}>
 					{header ? `${header} · ` : ''}{providerName} — Snowflake Account
@@ -502,6 +543,13 @@ function SnowflakeAccountDialog(props: {
 								if (val) onSubmit(val);
 							}}
 							focused={true}
+							textColor={c.text}
+							focusedBackgroundColor={c.bgSelect}
+							placeholderColor={c.dim}
+							cursorColor={c.accent}
+							cursorStyle={{ style: 'line', blinking: true }}
+							selectionBg={c.bgSelect}
+							selectionFg={c.text}
 						/>
 					</box>
 				</box>
@@ -523,9 +571,9 @@ function ModelInputDialog(props: {
 	header?: string;
 }) {
 	const { providerName, onSubmit, onCancel, termWidth, termHeight, registerHandler, header } = props;
-	const mw = Math.min(64, termWidth - 4);
-	const ml = Math.floor((termWidth - mw) / 2);
-	const mh = 8;
+	const mw = Math.min(66, termWidth - 4);
+	const ml = Math.max(0, Math.floor((termWidth - mw) / 2));
+	const mh = Math.min(termHeight - 4, 13);
 	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
 
 	useEffect(() => {
@@ -546,9 +594,13 @@ function ModelInputDialog(props: {
 				width={mw}
 				height={mh}
 				backgroundColor={c.bgCard}
+				border
+				borderStyle="rounded"
+				borderColor={c.border}
 				padding={2}
 				flexDirection="column"
 				gap={1}
+				overflow="hidden"
 			>
 				<text fg={c.accent} attributes={1}>
 					{header ? `${header} · ` : ''}{providerName} — Enter Model ID
@@ -565,6 +617,13 @@ function ModelInputDialog(props: {
 								if (val) onSubmit(val);
 							}}
 							focused={true}
+							textColor={c.text}
+							focusedBackgroundColor={c.bgSelect}
+							placeholderColor={c.dim}
+							cursorColor={c.accent}
+							cursorStyle={{ style: 'line', blinking: true }}
+							selectionBg={c.bgSelect}
+							selectionFg={c.text}
 						/>
 					</box>
 				</box>
