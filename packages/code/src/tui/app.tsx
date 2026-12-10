@@ -1241,6 +1241,10 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 					items={cmdFiltered}
 					termWidth={termWidth}
 					termHeight={termHeight}
+					onFilterChange={(value) => {
+						setCmdFilter(value);
+						setCmdSelected(0);
+					}}
 				/>
 			)}
 			{!askRequest && slashActive && slashFiltered.length > 0 && (

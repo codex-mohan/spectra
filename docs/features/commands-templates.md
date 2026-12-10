@@ -57,7 +57,7 @@ Frontmatter is the only structured template input; everything else is body text.
 7. `interpolateShellCommands` extracts fenced ```` ```! ```` blocks and inline `` !`cmd` `` occurrences, runs them sequentially with the platform shell, and substitutes trimmed stdout. Failure returns the original text plus diagnostics (`template-shell.ts:18-76`).
 8. `buildCommandDefinition` wraps the above in `execute()`, which returns `submit_prompt` with the final text (`template-loader.ts:225-291`).
 9. Slash submission: `handleSubmit` requires no attachments and text starting with `/`, parses the head token, looks it up in `commandRegistry.slashNames`, dispatches, applies actions, and resets the draft only when no `submit_prompt` was produced (`use-chat-submit.ts:781-810`).
-10. Palette submission: `orderPaletteCommands` moves `Templates` entries directly after the last `Agent` entry; the palette filters by title, description, and category (`app.tsx:78-92`, `:749-765`).
+10. Palette submission: `orderPaletteCommands` moves `Templates` entries directly after the last `Agent` entry; the palette query is a real text input that filters by title, description, and category as it is typed (`app.tsx:78-92`, `:749-765`).
 11. Built-in legacy items include `/model`, `/agent`, `/effort`, `/thinking-effort`, `/mcp`, `/bg`, `/memory`, `/skills`, `/thinking`, `/tools`, `/home`, `/stats`, `/context`, `/usage`, `/settings`, `/doctor`, `/debug`, `/about`, `/help`, and `/exit` with aliases `quit`/`q` (`tui/commands.ts:208-1034`).
 
 ## State / persistence

@@ -1,5 +1,5 @@
 import { MenuRowText } from './menu-row-text.js';
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { c } from '../theme.js';
 import { getCenteredWindow } from '../utils/selection-window.js';
 import { iconForCommand } from '../utils/icons.js';
@@ -13,20 +13,18 @@ export interface CommandPaletteProps {
 	items: readonly ResolvedCommand[];
 	termWidth: number;
 	termHeight: number;
+	onFilterChange: (value: string) => void;
 }
 
 export function CommandPalette(props: CommandPaletteProps) {
-	const { filter, selected, items, termWidth, termHeight } = props;
+	const { filter, selected, items, termWidth, termHeight, onFilterChange } = props;
 
 	const mw = Math.max(0, Math.min(64, termWidth - 4));
 	const ml = Math.floor((termWidth - mw) / 2);
-	const mh = Math.min(22, termHeight - 4);
-	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
 	const innerW = Math.max(0, mw - 4);
-	const listH = mh - 6;
 
 	const { rows, selectedRowIndex } = useMemo(() => {
-		const r: any[] = [];
+		const r: ReactNode[] = [];
 		let selectedRowIndex = 0;
 		let prevCat = '';
 		for (let i = 0; i < items.length; i++) {
@@ -70,6 +68,10 @@ export function CommandPalette(props: CommandPaletteProps) {
 		return { rows: r, selectedRowIndex };
 	}, [items, selected, mw]);
 
+	const listH = Math.max(1, Math.min(rows.length, termHeight - 11));
+	const mh = Math.min(termHeight - 4, 7 + listH);
+	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
+
 	const visibleWindow = getCenteredWindow(rows.length, selectedRowIndex, listH);
 	const visibleRows = rows.slice(visibleWindow.start, visibleWindow.end);
 
@@ -78,16 +80,32 @@ export function CommandPalette(props: CommandPaletteProps) {
 		<box position="absolute" left={0} right={0} top={0} bottom={0} backgroundColor={c.bgOverlay}>
 			<box position="absolute" left={ml} top={mt} width={mw} height={mh} backgroundColor={c.bgCard}>
 				<box
-					height={1}
+					height={2}
 					paddingX={2}
 					paddingTop={1}
 					flexDirection="row"
 					justifyContent="space-between"
 					alignItems="center"
+					flexShrink={0}
 				>
-					<box flexDirection="row" gap={1} alignItems="center">
+					<box flexDirection="row" gap={1} alignItems="center" flexGrow={1} height={1}>
 						<text fg={c.accent}>{'>'}</text>
-						<text fg={c.text}>{filter || 'Type to filter...'}</text>
+						<box flexGrow={1} height={1}>
+							<input
+								key="command-filter"
+								placeholder="Type to filter..."
+								value={filter}
+								focused={true}
+								textColor={c.text}
+								placeholderColor={c.dim}
+								cursorColor={c.accent}
+								cursorStyle={{ style: 'line', blinking: true }}
+								selectionBg={c.bgSelect}
+								selectionFg={c.text}
+								keyBindings={[{ name: 'a', ctrl: true, action: 'select-all' }]}
+								onInput={onFilterChange}
+							/>
+						</box>
 					</box>
 					<box flexDirection="row" height={1}>
 						<text fg={c.dim}>esc</text>
@@ -106,9 +124,11 @@ export function CommandPalette(props: CommandPaletteProps) {
 						visibleRows
 					)}
 				</box>
-        <box paddingX={2} paddingTop={1} paddingBottom={1} flexDirection="row" justifyContent="center" height={1}>
-          <text fg={c.dim} height={1}> {'\u2191\u2193'} navigate · {'\u23CE'} select · esc close</text>
+				<box height={1} flexShrink={0} />
+				<box paddingX={2} justifyContent="center" flexDirection="row" height={1} flexShrink={0}>
+					<text fg={c.dim} height={1}>{'\u2191\u2193'} navigate · {'\u23CE'} select · esc close</text>
 				</box>
+				<box height={1} flexShrink={0} />
 			</box>
 		</box>
 	);

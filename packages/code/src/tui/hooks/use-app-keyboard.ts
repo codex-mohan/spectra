@@ -166,21 +166,6 @@ export function useAppKeyboard(deps: UseAppKeyboardDeps) {
 				setCmdSelected((p) => (p < cmdFiltered.length - 1 ? p + 1 : 0));
 				return;
 			}
-			if (key.name === 'backspace') {
-				setCmdFilter((p) => p.slice(0, -1));
-				setCmdSelected(() => 0);
-				return;
-			}
-			if (key.name === 'space' && !key.ctrl && !key.meta) {
-				setCmdFilter((p) => p + ' ');
-				setCmdSelected(() => 0);
-				return;
-			}
-			if (key.name.length === 1 && !key.ctrl && !key.meta) {
-				setCmdFilter((p) => p + key.name);
-				setCmdSelected(() => 0);
-				return;
-			}
 			return;
 		}
 		if (slashArgActive) {
