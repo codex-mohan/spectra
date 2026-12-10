@@ -68,8 +68,8 @@ export function CommandPalette(props: CommandPaletteProps) {
 		return { rows: r, selectedRowIndex };
 	}, [items, selected, mw]);
 
-	const listH = Math.max(1, Math.min(rows.length, termHeight - 11));
-	const mh = Math.min(termHeight - 4, 7 + listH);
+	const listH = Math.max(1, Math.min(rows.length, termHeight - 10));
+	const mh = Math.min(termHeight - 4, 6 + listH);
 	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
 
 	const visibleWindow = getCenteredWindow(rows.length, selectedRowIndex, listH);
@@ -111,7 +111,6 @@ export function CommandPalette(props: CommandPaletteProps) {
 						<text fg={c.dim}>esc</text>
 					</box>
 				</box>
-				<box height={1} />
 				<box height={1} paddingX={2}>
 					<text fg={c.border}>{'─'.repeat(innerW)}</text>
 				</box>
