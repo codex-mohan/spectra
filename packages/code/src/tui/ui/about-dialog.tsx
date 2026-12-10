@@ -68,7 +68,7 @@ export function AboutDialog({ onClose, termWidth, termHeight, registerHandler }:
 			termWidth={termWidth}
 			termHeight={termHeight}
 			width={62}
-			height={compact ? 9 : 12}
+			height={compact ? 12 : 13}
 			title="About"
 			footer={<text fg={c.dim}>esc / enter close</text>}
 		>
