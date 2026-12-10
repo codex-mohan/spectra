@@ -14,10 +14,11 @@ export interface ArgAutocompleteProps {
 	promptTop?: number;
 	promptLeft?: number;
 	promptWidth?: number;
+	onNavigate: (delta: number) => void;
 }
 
 export function ArgAutocomplete(props: ArgAutocompleteProps) {
-	const { commandName, query, selected, items, termWidth, termHeight, route, promptTop, promptLeft, promptWidth } = props;
+	const { commandName, query, selected, items, termWidth, termHeight, route, promptTop, promptLeft, promptWidth, onNavigate } = props;
 
 	return (
 		<PromptAnchoredMenu
@@ -29,6 +30,7 @@ export function ArgAutocomplete(props: ArgAutocompleteProps) {
 			promptWidth={promptWidth}
 			itemCount={items.length}
 			selected={selected}
+			onNavigate={onNavigate}
 			headerLeft={
 				<box flexDirection="row" gap={1}>
 					<text fg={c.accent}>/{commandName}</text>

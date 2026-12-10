@@ -1245,6 +1245,13 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 						setCmdFilter(value);
 						setCmdSelected(0);
 					}}
+					onNavigate={(delta) => {
+						setCmdSelected((previous) => {
+							const count = cmdFiltered.length;
+							if (count === 0) return 0;
+							return (previous + delta + count) % count;
+						});
+					}}
 				/>
 			)}
 			{!askRequest && slashActive && slashFiltered.length > 0 && (
@@ -1258,6 +1265,13 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 					promptTop={promptPosition.top}
 					promptLeft={promptPosition.left}
 					promptWidth={promptPosition.width}
+					onNavigate={(delta) => {
+						setSlashSelected((previous) => {
+							const count = slashFiltered.length;
+							if (count === 0) return 0;
+							return (previous + delta + count) % count;
+						});
+					}}
 				/>
 			)}
 			{!askRequest && slashArgActive && (
@@ -1272,6 +1286,13 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 					promptTop={promptPosition.top}
 					promptLeft={promptPosition.left}
 					promptWidth={promptPosition.width}
+					onNavigate={(delta) => {
+						setSlashArgSelected((previous) => {
+							const count = slashArgItems.length;
+							if (count === 0) return 0;
+							return (previous + delta + count) % count;
+						});
+					}}
 				/>
 			)}
 			{!askRequest && fileAtActive && (

@@ -164,6 +164,7 @@ export function FileAutocomplete(props: FileAutocompleteProps) {
 			promptWidth={promptWidth}
 			itemCount={files.length}
 			selected={selected}
+			onNavigate={(delta) => setSelected((previous) => (files.length > 0 ? (previous + delta + files.length) % files.length : 0))}
 			headerLeft={
 				<box flexDirection="row" gap={1}>
 					<text fg={c.accent}>@</text>

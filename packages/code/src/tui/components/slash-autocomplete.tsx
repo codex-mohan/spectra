@@ -15,6 +15,7 @@ export interface SlashAutocompleteProps {
 	promptTop?: number;
 	promptLeft?: number;
 	promptWidth?: number;
+	onNavigate: (delta: number) => void;
 }
 
 const SlashRow = memo(function SlashRow({
@@ -55,7 +56,7 @@ const SlashRow = memo(function SlashRow({
 ));
 
 export function SlashAutocomplete(props: SlashAutocompleteProps) {
-	const { query, selected, items, termWidth, termHeight, route, promptTop, promptLeft, promptWidth } = props;
+	const { query, selected, items, termWidth, termHeight, route, promptTop, promptLeft, promptWidth, onNavigate } = props;
 
 	return (
 		<PromptAnchoredMenu
@@ -67,6 +68,7 @@ export function SlashAutocomplete(props: SlashAutocompleteProps) {
 			promptWidth={promptWidth}
 			itemCount={items.length}
 			selected={selected}
+			onNavigate={onNavigate}
 			headerLeft={
 				<box flexDirection="row" gap={1}>
 					<text fg={c.accent}>/</text>

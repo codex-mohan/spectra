@@ -14,10 +14,11 @@ export interface CommandPaletteProps {
 	termWidth: number;
 	termHeight: number;
 	onFilterChange: (value: string) => void;
+	onNavigate: (delta: number) => void;
 }
 
 export function CommandPalette(props: CommandPaletteProps) {
-	const { filter, selected, items, termWidth, termHeight, onFilterChange } = props;
+	const { filter, selected, items, termWidth, termHeight, onFilterChange, onNavigate } = props;
 
 	const mw = Math.max(0, Math.min(64, termWidth - 4));
 	const ml = Math.floor((termWidth - mw) / 2);
@@ -49,7 +50,7 @@ export function CommandPalette(props: CommandPaletteProps) {
 			r.push(
 				<box
 					key={def.id}
-					id={def.id}
+					id={`cmd-${def.id}`}
 					height={1}
 					paddingLeft={2}
 					paddingRight={1}
@@ -114,9 +115,21 @@ export function CommandPalette(props: CommandPaletteProps) {
 				<box height={1} paddingX={2}>
 					<text fg={c.border}>{'─'.repeat(innerW)}</text>
 				</box>
-				<box paddingX={1} height={listH} flexDirection="column">
+				<box
+					paddingX={1}
+					height={listH}
+					flexDirection="column"
+					overflow="hidden"
+					onMouseScroll={(event) => {
+						const direction = event.scroll?.direction;
+						if (direction !== 'up' && direction !== 'down') return;
+						event.stopPropagation();
+						event.preventDefault();
+						onNavigate(direction === 'down' ? 1 : -1);
+					}}
+				>
 					{rows.length === 0 ? (
-						<box height={1} paddingX={1} backgroundColor={c.bgCard}>
+						<box height={listH} alignItems="center" justifyContent="center">
 							<text fg={c.dim}>No matching commands</text>
 						</box>
 					) : (

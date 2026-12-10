@@ -143,6 +143,7 @@ export function AskMenu({
 			promptWidth={promptWidth}
 			itemCount={customMode ? 3 : rowCount}
 			selected={cursor}
+			onNavigate={(delta) => { if (!customMode) setCursor((value) => (value + delta + rowCount) % rowCount); }}
 			headerLeft={
 				<box flexDirection="row" gap={1} flexShrink={1} minWidth={0}>
 					<text fg={c.accent}>?</text>

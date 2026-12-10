@@ -17,6 +17,7 @@ export interface PromptAnchoredMenuProps {
 	promptWidth?: number;
 	itemCount: number;
 	selected: number;
+	onNavigate?: (delta: number) => void;
 	headerLeft: ReactNode;
 	headerRight?: ReactNode;
 	footerLeft: ReactNode;
@@ -37,6 +38,7 @@ export function PromptAnchoredMenu({
 	promptWidth,
 	itemCount,
 	selected,
+	onNavigate,
 	headerLeft,
 	headerRight,
 	footerLeft,
@@ -53,7 +55,23 @@ export function PromptAnchoredMenu({
 	const visibleWindow = getCenteredWindow(itemCount, selected, listHeight);
 
 	return (
-		<box position="absolute" left={left} top={Math.max(0, top)} width={width} height={height} overflow="hidden" zIndex={100} backgroundColor={c.bgCard}>
+		<box
+			position="absolute"
+			left={left}
+			top={Math.max(0, top)}
+			width={width}
+			height={height}
+			overflow="hidden"
+			zIndex={100}
+			backgroundColor={c.bgCard}
+			onMouseScroll={(event) => {
+				const direction = event.scroll?.direction;
+				if (direction !== 'up' && direction !== 'down') return;
+				event.stopPropagation();
+				event.preventDefault();
+				onNavigate?.(direction === 'down' ? 1 : -1);
+			}}
+		>
 			<box height={1} />
 			<box height={1} paddingLeft={1} paddingRight={1} flexDirection="row" justifyContent="space-between" alignItems="center">
 				{headerLeft}
