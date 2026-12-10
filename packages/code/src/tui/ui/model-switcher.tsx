@@ -168,9 +168,9 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 
 	const mw = Math.min(66, termWidth - 4);
 	const ml = Math.max(0, Math.floor((termWidth - mw) / 2));
-	const mh = Math.min(termHeight - 4, Math.max(13, filtered.length + 9));
+	const mh = Math.min(termHeight - 4, Math.max(12, filtered.length + 7));
 	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
-	const listH = Math.max(3, mh - 8);
+	const listH = Math.max(3, mh - 6);
 
 	const rows = useMemo(() => {
 		const r: ReactNode[] = [];
@@ -224,9 +224,6 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 				width={mw}
 				height={mh}
 				backgroundColor={c.bgCard}
-				border
-				borderStyle="rounded"
-				borderColor={c.border}
 				flexDirection="column"
 				overflow="hidden"
 			>
@@ -266,7 +263,7 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 					</box>
 				</box>
 				<box height={1} paddingX={2} flexShrink={0}>
-					<text fg={c.border}>{'─'.repeat(Math.max(0, mw - 6))}</text>
+					<text fg={c.border}>{'─'.repeat(Math.max(0, mw - 4))}</text>
 				</box>
 				<scrollbox
 					ref={(r: ScrollBoxHandle | null) => {

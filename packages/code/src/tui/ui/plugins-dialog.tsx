@@ -58,14 +58,14 @@ export function PluginsDialog({ onClose, termWidth, termHeight, registerHandler,
 
 	const mw = Math.min(82, termWidth - 4);
 	const ml = Math.max(0, Math.floor((termWidth - mw) / 2));
-	const mh = Math.min(22, termHeight - 2);
+	const mh = Math.min(20, termHeight - 2);
 	const mt = Math.max(0, Math.floor((termHeight - mh) / 2));
 	const innerW = Math.max(1, mw - 4);
-	const listH = Math.max(4, mh - 6);
+	const listH = Math.max(4, mh - 5);
 
 	return (
 		<box position="absolute" left={0} right={0} top={0} bottom={0} backgroundColor={c.bgOverlay}>
-			<box position="absolute" left={ml} top={mt} width={mw} height={mh} backgroundColor={c.bgCard} border borderColor={c.border} flexDirection="column">
+			<box position="absolute" left={ml} top={mt} width={mw} height={mh} backgroundColor={c.bgCard} flexDirection="column">
 				<box height={2} paddingX={2} paddingTop={1} flexDirection="row" justifyContent="space-between">
 					<text fg={c.accent} attributes={1}>{'\u{f06a5}'} Plugins</text>
 					<text fg={c.dim}>enter toggle · r reload · esc close</text>

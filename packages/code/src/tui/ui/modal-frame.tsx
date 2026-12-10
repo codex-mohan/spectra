@@ -34,12 +34,11 @@ export function ModalFrame({
 	footerJustify = 'center',
 	children,
 }: ModalFrameProps) {
-	// Callers size against the content area. The shell grows by the border so
-	// existing innerWidth/height arithmetic stays valid.
-	const requestedWidth = Math.max(8, Math.min(width, termWidth - 6));
-	const requestedHeight = Math.max(6, Math.min(height, termHeight - 5));
-	const modalWidth = requestedWidth + 2;
-	const modalHeight = requestedHeight + 3;
+	// Callers size against the content area; no frame border consumes space.
+	const requestedWidth = Math.max(8, Math.min(width, termWidth - 4));
+	const requestedHeight = Math.max(6, Math.min(height, termHeight - 2));
+	const modalWidth = requestedWidth;
+	const modalHeight = requestedHeight;
 	const modalLeft = Math.max(0, Math.floor((termWidth - modalWidth) / 2));
 	const modalTop =
 		top === 'upper'
@@ -57,9 +56,6 @@ export function ModalFrame({
 				width={modalWidth}
 				height={modalHeight}
 				backgroundColor={c.bgCard}
-				border
-				borderStyle="rounded"
-				borderColor={c.border}
 				flexDirection="column"
 				overflow="hidden"
 			>

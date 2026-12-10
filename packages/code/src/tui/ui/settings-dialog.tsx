@@ -310,7 +310,7 @@ export function SettingsDialog({ onClose, termWidth, termHeight, registerHandler
 
 	return (
 		<box position="absolute" left={0} right={0} top={0} bottom={0} backgroundColor={c.bgOverlay}>
-			<box position="absolute" left={ml} top={mt} width={mw} height={mh} backgroundColor={c.bgCard} border borderColor={c.border} flexDirection="column" overflow="hidden">
+			<box position="absolute" left={ml} top={mt} width={mw} height={mh} backgroundColor={c.bgCard} flexDirection="column" overflow="hidden">
 				<box height={2} paddingX={2} paddingTop={1} flexDirection="row" justifyContent="space-between" flexShrink={0}>
 					<box flexDirection="row" gap={1}>
 						<text fg={accent} attributes={1}>{glyph('\u{f0493}', '⚙')} Settings</text>
@@ -383,7 +383,7 @@ export function SettingsDialog({ onClose, termWidth, termHeight, registerHandler
 							) : displayItems.slice(window.start, window.end).map((item) => renderRow(item))}
 						</box>
 						{editing && (
-							<box height={4} flexShrink={0} border borderColor={editing.error ? c.error : accent} paddingX={1} flexDirection="column" overflow="hidden">
+							<box height={4} flexShrink={0} paddingX={1} flexDirection="column" overflow="hidden">
 								<text fg={editing.error ? c.error : accent}>{glyph('\u{f03eb}', '✎')} Edit · {editing.label}</text>
 								<text fg={c.text}>{editing.text}▏</text>
 								<text fg={editing.error ? c.error : c.dim} overflow="hidden" wrapMode="none" truncate>
@@ -409,7 +409,7 @@ export function SettingsDialog({ onClose, termWidth, termHeight, registerHandler
 				</box>
 			</box>
 			{optionPicker && (
-				<box position="absolute" left={Math.max(0, Math.floor((termWidth - Math.min(54, termWidth - 6)) / 2))} top={Math.max(1, Math.floor(termHeight / 3))} width={Math.min(54, termWidth - 6)} height={Math.min(14, (optionPicker.definition.options?.length ?? 0) + 4)} backgroundColor={c.bgCard} border borderColor={accent} flexDirection="column" paddingX={1}>
+				<box position="absolute" left={Math.max(0, Math.floor((termWidth - Math.min(54, termWidth - 6)) / 2))} top={Math.max(1, Math.floor(termHeight / 3))} width={Math.min(54, termWidth - 6)} height={Math.min(14, (optionPicker.definition.options?.length ?? 0) + 4)} backgroundColor={c.bgCard} flexDirection="column" paddingX={1}>
 					<text fg={accent} attributes={1}>{glyph('\u{f0142}', '›')} {optionPicker.definition.label}</text>
 					{(optionPicker.definition.options ?? []).map((option, index) => (
 						<box key={option} height={1} backgroundColor={index === optionPicker.index ? c.bgSelect : c.bgCard} paddingX={1}>

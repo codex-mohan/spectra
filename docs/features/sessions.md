@@ -65,7 +65,7 @@
 
 - All SQL uses prepared statements with bound parameters; message bodies are stored as opaque JSON.
 - Session records include the working directory, so `session list` and the TUI picker filter by `process.cwd()` rather than exposing every directory's sessions (`commands/session.ts:16-28`, `session-list.tsx`).
-- The TUI picker is a centered, bordered, content-sized dialog: its filter is a real text input (cursor, selection, paste), rename starts from the current title, and load/delete/rename modes share the same bottom-padded footer.
+- The TUI picker is centered and flat, matching the rest of the shell. An empty list renders one centered `No sessions` line; load/delete/rename modes share the same bottom-padded footer.
 - Session files live under the user's Spectra home; the store does not set restrictive permissions on `sessions.db` beyond the process umask.
 - Deleting a session is destructive and immediate; there is no trash layer.
 

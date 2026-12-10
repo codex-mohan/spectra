@@ -120,7 +120,7 @@ export function ManageProvidersDialog(props: {
 		20,
 		Math.min(layout === 'split' && mode === 'list' ? 104 : mode === 'delete' ? 74 : 88, termWidth - 4),
 	);
-	const contentWidth = Math.max(12, modalWidth - 6);
+	const contentWidth = Math.max(12, modalWidth - 4);
 	const ml = Math.max(0, Math.floor((termWidth - modalWidth) / 2));
 
 	const entries = useMemo(() => filterProviders(Object.entries(providers), query), [providers, query]);
@@ -914,9 +914,6 @@ export function ManageProvidersDialog(props: {
 				width={modalWidth}
 				height={modalHeight}
 				backgroundColor={c.bgCard}
-				border
-				borderStyle="rounded"
-				borderColor={c.border}
 				flexDirection="column"
 			>
 				<box height={2} paddingX={2} paddingTop={1} flexDirection="row" justifyContent="space-between" flexShrink={0}>
@@ -982,7 +979,7 @@ export function ManageProvidersDialog(props: {
 							<box paddingX={1} backgroundColor={c.error} onMouseDown={removeProvider}>
 								<text fg={c.bg}>remove</text>
 							</box>
-							<box paddingX={1} border borderColor={c.border} onMouseDown={() => { setDeleteId(null); setMode('list'); }}>
+							<box paddingX={1} backgroundColor={c.bgSelect} onMouseDown={() => { setDeleteId(null); setMode('list'); }}>
 								<text fg={c.text}>keep</text>
 							</box>
 						</box>
