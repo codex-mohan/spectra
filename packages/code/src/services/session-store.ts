@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import { getGlobalDataDir } from '../utils/paths.js';
@@ -21,7 +22,7 @@ function openDatabase(path: string): SqliteDatabase {
 		return new Database(path);
 	} catch {
 		// node runtime (vitest)
-		const Database = require('better-sqlite3') as { new (path: string): SqliteDatabase };
+		const Database = createRequire(import.meta.url)('better-sqlite3') as { new (path: string): SqliteDatabase };
 		return new Database(path);
 	}
 }

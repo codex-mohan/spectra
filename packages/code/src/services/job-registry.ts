@@ -45,13 +45,23 @@ export type JobListener = (job: JobRecord) => void;
 const TERMINAL: JobState[] = ['completed', 'failed', 'cancelled'];
 
 export class JobRegistry {
-	private jobs = new Map<string, JobRecord>();
+	private records?: Map<string, JobRecord>;
 	private updates: JobListener[] = [];
 	private settledListeners: JobListener[] = [];
 
-	constructor(private readonly store = new JobStore()) {
-		for (const job of this.store.load()) this.jobs.set(job.id, job);
+	// Importing the package must not open SQLite or pause jobs owned by a running CLI.
+	constructor(private store?: JobStore) {
+		if (store) this.load(store);
+	}
+
+	private get jobs(): Map<string, JobRecord> {
+		return this.records ?? this.load(this.store ??= new JobStore());
+	}
+
+	private load(store: JobStore): Map<string, JobRecord> {
+		this.records = new Map(store.load().map(job => [job.id, job]));
 		this.recoverOrphans();
+		return this.records;
 	}
 
 	/** Jobs left running by a previous process become paused, never running. */
@@ -205,10 +215,11 @@ export class JobRegistry {
 	}
 
 	close(): void {
-		this.store.close();
+		this.store?.close();
 	}
 
 	private persist(job: JobRecord): void {
+		if (!this.store) throw new Error('Job store is not initialized');
 		this.store.save(job);
 	}
 

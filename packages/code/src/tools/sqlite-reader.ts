@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import * as path from 'node:path';
 
 const SQLITE_PATH_PATTERN = /\.(?:sqlite3?|db3?)(?=[:?]|$)/gi;
@@ -21,7 +22,7 @@ function openReadonlyDatabase(filePath: string): SqliteDatabase {
 		const { Database } = require('bun:sqlite') as { Database: new (path: string, options: { readonly: boolean; strict: boolean }) => SqliteDatabase };
 		return new Database(filePath, { readonly: true, strict: true });
 	} catch {
-		const Database = require('better-sqlite3') as new (path: string, options: { readonly: boolean; fileMustExist: boolean }) => SqliteDatabase;
+		const Database = createRequire(import.meta.url)('better-sqlite3') as new (path: string, options: { readonly: boolean; fileMustExist: boolean }) => SqliteDatabase;
 		return new Database(filePath, { readonly: true, fileMustExist: true });
 	}
 }

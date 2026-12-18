@@ -31,6 +31,9 @@
 
 ## Flow
 
+The default job registry opens SQLite and recovers interrupted jobs on first data access. Importing the package or registering a listener alone leaves the database untouched. An explicitly supplied store loads immediately.
+
+
 1. Resolve owned ids (`forParent(sessionId)`), unless explicit ids are given.
 2. `wait` polls the registry until the mode is satisfied or the deadline elapses; it does not block the agent loop's streaming.
 3. State changes are compare-and-set transitions; stale generations cannot complete a job.

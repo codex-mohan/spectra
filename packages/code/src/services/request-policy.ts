@@ -80,7 +80,7 @@ export function memoryAllowance(window?: number) {
 export function requestHooks(model: Model, cwd: string, getKey: (provider: string) => string | undefined | Promise<string | undefined>,
 	systemPrompt: string, tools: AgentTool[], role: string, projectOnly = false) {
 	const fixed = estimateTokens(systemPrompt) + estimatePreparedTools(tools, model.provider).tokens + estimateTokens(role) + memoryAllowance(model.contextWindow);
-	const info = { model: model.id, provider: model.provider, headers: model.headers, baseUrl: model.baseUrl,
+	const info = { model: model.id, provider: model.provider, api: model.api, headers: model.headers, baseUrl: model.baseUrl,
 		contextWindow: model.contextWindow, nonMessageTokens: fixed };
 	return {
 		compactionModel: info,

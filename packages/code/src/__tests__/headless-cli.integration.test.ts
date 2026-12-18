@@ -206,6 +206,13 @@ describe('headless CLI offline integration', { timeout: 30000 }, () => {
 		expect(result.terminal.status).toBe('interrupted');
 	});
 
+	it('accepts a finished response exactly at the spending cap', async () => {
+		const cost = 100 * 0.15 / 1_000_000 + 10 * 0.6 / 1_000_000;
+		const result = await runCli(['task', '--max-cost', String(cost), '--jsonl']);
+		expect(result.terminal.status, result.stderr).toBe('completed');
+		expect(result.requests).toBe(1);
+	});
+
 	it('honors a one turn limit on real model calls', async () => {
 		const result = await runCli(['task', '--max-turns', '1', '--jsonl']);
 		expect(result.code, result.stderr).toBe(0);

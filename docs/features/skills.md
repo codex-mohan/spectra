@@ -105,6 +105,8 @@
 
 ## Tests
 
+The proposal fixture redirects `SPECTRA_HOME`, `HOME` and `USERPROFILE` to its temporary home so installed user skills cannot affect collision checks.
+
 - `packages/agent/src/__tests__/skill.test.ts` — frontmatter parsing for LF/CRLF/mixed endings, quote stripping, missing frontmatter, nested category discovery, project `.spectra` precedence over compatible directories, and tag extraction.
 - `packages/code/src/__tests__/skill-store.test.ts` — save/load round-trip, `useCount` increments by stored id, loading all evolving skills with ids, evolve preserving `useCount`, id normalization, invalid-id rejection before filesystem access, and missing-skill lookup.
 - `packages/code/src/__tests__/pending-skills.test.ts` — upsert by stable identity with `createdAt` preservation, evolve deduplication by stored id, idempotent approval and rejection.

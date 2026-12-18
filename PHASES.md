@@ -63,7 +63,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 
 **Phase 9 progress.** Structured memory (9C), the [runtime audit](AUDIT-9A.md) (9A) and the [shared runtime and headless CLI](docs/features/headless.md) (9B) are complete. Phase 9D remains planned.
 
-**SDK work.** [SDK-1 and SDK-2](#sdk-delivery-track) remain in progress. Their acceptance criteria are tracked separately from the coding harness.
+**SDK work.** [SDK-1 and SDK-2](#sdk-delivery-track) are complete for the TypeScript SDK. SDK-3 through SDK-5 remain planned with partial implementations documented below.
 
 **Tracking rule** — Keep scheduled work here and unscheduled ideas in [TODO.md](TODO.md). The global checks above apply alongside each phase's verification. For Phase 9, update the slice row and its feature contracts with each completed slice.
 
@@ -982,8 +982,8 @@ Recorded 2026-12-18. This track brings Phase 13 design and implementation forwar
 
 | ID | Deliverable | Status | Depends on | Harness overlap |
 | --- | --- | --- | --- | --- |
-| SDK-1 | Public API and developer experience audit | in progress | 9A | 9B, 13 |
-| SDK-2 | Context engine and compaction | in progress | 9A, coordinate with SDK-1 | 9B, 10 |
+| SDK-1 | Public API and developer experience audit | done | 9A | 9B, 13 |
+| SDK-2 | Context engine and compaction | done | 9A, coordinate with SDK-1 | 9B, 10 |
 | SDK-3 | Memory interfaces and storage adapters | planned | SDK-1, SDK-2, 9C | 10, 13 |
 | SDK-4 | Tool management, middleware and permissions | planned | SDK-1 | 9B, 10, 15 |
 | SDK-5 | Execution budgets, reliability and routing | planned | SDK-2, SDK-4 | 11, 12 |
@@ -1002,13 +1002,27 @@ Recorded 2026-12-18. This track brings Phase 13 design and implementation forwar
 ### SDK-1 and SDK-2 first delivery
 
 1. Audit installed package exports and the shortest working paths for model selection, credentials, instructions, generation, streaming, typed tools, structured results and optional memory. Record friction and compatibility risks. Decide whether a convenience entry point is warranted after testing package size and imports.
-2. Design a one-option opt-in such as `context: { compaction: true }` and an advanced configuration with replaceable estimator, summarizer, thresholds, recent-history target, output budget and callbacks. This is a proposal until published. Specify ordering with existing `transformContext` and `beforeModelCall` hooks so compaction runs once.
+2. Design a one-option opt-in such as `context: { compaction: true }` and an advanced configuration with replaceable estimator, summarizer, thresholds, recent-history target, output budget and callbacks. The implementation is opt-in. Specify ordering with existing `transformContext` and `beforeModelCall` hooks so compaction runs once.
 3. Extract reusable logic from `packages/code/src/services/compaction.ts` and `context-usage.ts`. Keep provider usage anchors, local estimates, tool-call/result pairing, cancellation, summary caching and the smaller-result check. Preserve the original transcript independently of the working context.
 4. Budget system instructions, role, tools, memory, history, attachments and reply space. Expose per-component inspection and pluggable tokenizers. Protect pinned information verbatim. Prune stale tool output first, retain retrievable artifact references, then summarize older turns incrementally. Keep goals, decisions, constraints, open tasks and evidence in structured summaries. Support checkpoint restoration and a separately configurable summarizer model.
 5. Bound overflow recovery and avoid replaying side effects. Preserve endpoint, authentication and cancellation behavior, including local models. Report summary failures and auxiliary usage. If fixed inputs alone exceed the window, explain what cannot fit. Never silently discard pinned content.
 6. Migrate TUI, ACP, children and the headless runner as available to the public implementation. Remove duplicate logic after parity checks. Keep project-specific policy and prompt wording in Spectra Code.
 
 **Acceptance** - A clean consumer can run an agent with a fake provider, stream, use a validated tool and enable compaction without importing Spectra Code. Compare disabled, default and customized behavior at 8K, 16K, 32K and 128K. Test long tool results, repeated summaries, restart, partial failures, missing credentials, cancellation, overflow and pinned facts. Track task success, retained facts, invalid calls, latency, token use and cost against [the audit baseline](AUDIT-9A.md). Report fixture estimates separately from live model results.
+
+### SDK acceptance evidence and remaining integration
+
+The [SDK consumer guide](SDK.md) records the package audit, examples, migration and per-window fixture results. `bun run test:import` stages local package tarballs outside the repository and installs AI and Agent before App and Code. It checks generation, streaming, validated tool calls, structured output, opt-in memory, compaction and the TypeScript examples. The SDK tests cover pinning, cancellation, checkpoint restoration, credentials, provider usage, repeated reductions, output pruning, and overflow before dispatch.
+
+Verification passed on Windows with lint, 1,097 tests across 104 files, production and documentation builds, and isolated npm package imports. All twelve offline window and mode combinations passed. The import check disables dependency lifecycle scripts. OpenTUI issued an engine warning for Node 25.2.1. No live provider or native installation claim is implied.
+
+The following inventory reconciles the reusable pieces in `ae9fe52` with the remaining acceptance work. It does not start the next phase.
+
+| Milestone | Implemented and tested | Remaining acceptance work |
+| --- | --- | --- |
+| SDK-3 | `AgentMemory`, working/session/user/project scopes, in-memory and file stores, explicit corrections and deletion, opt-out, restart and custom ranking. The coding app retains Markdown plus SQLite search. | Demonstrate semantic and hybrid retrieval with external adapters. Verify isolation and migration across SDK and existing Markdown stores, including edits and forgotten entries. Document consumer adapters. |
+| SDK-4 | `ToolRegistry` supports lazy loading and collision checks. `toolsFromMcp` exposes a client adapter. Middleware, approval, sandbox delegation, schema checks and output bounds have focused tests. | Verify discovery, guardrails and inherited policy end to end in an installed consumer. Exercise the public MCP adapter with a transport and demonstrate cancellation and approval across delegated calls. Document which validation belongs to the client. |
+| SDK-5 | `RunBudget` and child ledgers, model capability selection and guarded fallback helpers have unit tests. Headless checks main transcript cost, time and turns. | Integrate a shared ledger into the agent loop, summaries, retries and subagents. Prove cancellation and exact-once accounting across those boundaries, including fallback after partial responses and prevention of repeated tool effects. |
 
 ### Remaining milestone acceptance
 

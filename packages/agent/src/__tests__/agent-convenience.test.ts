@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AssistantMessageEventStream, registerProvider } from '@mohanscodex/spectra-ai';
 import type { AssistantMessage } from '@mohanscodex/spectra-ai';
 import { Agent } from '../agent.js';
@@ -353,4 +353,16 @@ it('compacts after transforms and keeps the full transcript', async () => {
 	await agent.generate('continue');
 	expect(order).toEqual(['transform', 'summary', 'hook']);
 	expect(agent.messages[0].content).toBe(original);
+});
+
+
+it('stops before dispatch when fixed inputs cannot fit and never replays a tool', async () => {
+	const dispatch = vi.fn(() => completed(message('unexpected')));
+	registerProvider({ name: provider, stream: dispatch });
+	const agent = new Agent({ model: provider + '/m1', instructions: 'x'.repeat(5000),
+		context: { compaction: { contextWindow: 1024 } } });
+	const result = await agent.generate('hello');
+	expect(result.stopReason).toBe('error');
+	expect(result.errorMessage).toContain('Context overflow');
+	expect(dispatch).not.toHaveBeenCalled();
 });

@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto';
-import { initProviders, stream } from '@mohanscodex/spectra-ai';
-import type { AssistantMessage, Message, Model, ToolResultMessage, Usage } from '@mohanscodex/spectra-ai';
+import { getProvider, getProviderEnvApiKey, initProviders, stream } from '@mohanscodex/spectra-ai';
+import type { AssistantMessage, Context, Message, Model, ToolResultMessage, Usage } from '@mohanscodex/spectra-ai';
 
 const DEFAULT_RESERVE_TOKENS = 16_384;
 const DEFAULT_KEEP_RECENT_TOKENS = 20_000;
 const IMAGE_TOKEN_ESTIMATE = 1_200;
 const MESSAGE_FRAMING_TOKENS = 4;
 
-const SUMMARY_PROMPT = `Summarize the conversation prefix for continued work using these section headings: Goal, Decisions, Evidence, Open tasks, Next steps. Preserve:
+const SUMMARY_PROMPT = `Summarize the conversation prefix for continued work using these section headings: Goal, Decisions, Constraints, Evidence, Open tasks, Next steps. Preserve:
 - The user's current goal and explicit requirements
 - Decisions, constraints, and unresolved questions
 - Files read, created, or modified, including relevant paths
@@ -37,7 +37,7 @@ export interface CompactionOptions extends CompactionCallbacks {
 	countTokens?: (text: string) => number;
 	/** Also preserves the entire call/result group when any member is pinned. */
 	pinned?: (message: Message) => boolean;
-	/** Replace stale text results with a short preview and any artifact references. Off by default. */
+	/** Replace stale text results with a short preview and any artifact references. Set false to disable. */
 	pruneToolOutputs?: boolean;
 	/** Use an explicit secondary model instead of the session model. */
 	summaryModel?: Model;
@@ -67,6 +67,7 @@ export interface CompactionBudget {
 
 export interface CompactionModelInfo {
 	sessionModel?: Model;
+	replyTokens?: number;
 	api?: string;
 	baseUrl?: string;
 	model: string;
@@ -202,7 +203,7 @@ export function resolveCompactionBudget(
 	} else {
 		thresholdTokens = window - reserveTokens;
 	}
-	thresholdTokens = Math.min(window - 1, Math.max(1, thresholdTokens));
+	thresholdTokens = Math.min(window - reserveTokens, Math.max(1, thresholdTokens));
 
 	const requestedRecent = options.keepRecentTokens && options.keepRecentTokens > 0
 		? Math.floor(options.keepRecentTokens)
@@ -217,6 +218,31 @@ export function resolveCompactionBudget(
 			? Math.max(1, Math.floor(options.summaryMaxTokens))
 			: Math.max(256, Math.floor(reserveTokens * 0.8)),
 	};
+}
+
+/** Estimate the request components independently. Pass memory separately from the unaugmented history. */
+export function inspectContextBudget(context: Context, options: CompactionOptions & { memoryText?: string } = {}) {
+	const count = options.countTokens ?? estimateTokens;
+	const instructions = count(context.systemPrompt ?? '');
+	const role = context.contextMessages?.length ? count(stringify(context.contextMessages)) : 0;
+	const tools = context.tools?.length ? count(stringify(context.tools)) : 0;
+	const memory = count(options.memoryText ?? '');
+	let attachments = 0;
+	for (const message of context.messages) {
+		if (message.role === 'assistant' || typeof message.content === 'string') continue;
+		for (const block of message.content) {
+			if (block.type === 'image') attachments += IMAGE_TOKEN_ESTIMATE;
+			if (block.type === 'file') attachments += estimateFileBlock(block, count);
+		}
+	}
+	const history = estimateTotalTokens(context.messages, { ...options, excludeOpaqueReasoning: true }) - attachments;
+	const fixed = Math.max(instructions + role + tools + memory, options.nonMessageTokens ?? 0);
+	const estimated = fixed + history + attachments;
+	const provider = latestProviderPromptTokens(context.messages);
+	const budget = resolveCompactionBudget(options.contextWindow, options);
+	return { instructions, role, tools, memory, history, attachments, fixed, estimated, provider,
+		reply: budget?.reserveTokens, threshold: budget?.thresholdTokens,
+		remaining: budget ? budget.thresholdTokens - Math.max(estimated, provider) : undefined };
 }
 
 export function contextTokensForCompaction(
@@ -362,20 +388,36 @@ function fingerprint(messages: readonly Message[]): string {
 	return createHash('sha256').update(JSON.stringify(messages)).digest('hex');
 }
 
+/** Recheck the current pin policy, including duplicate messages in restored JSON. */
+function retainsPins(source: Message[], reduced: Message[], pinned: CompactionOptions['pinned']): boolean {
+	if (!pinned) return true;
+	const pins = pinnedMessages(source, pinned);
+	if (!pins.size) return true;
+	let index = 0;
+	for (const message of source) {
+		if (!pins.has(message)) continue;
+		const hash = fingerprint([message]);
+		while (index < reduced.length && reduced[index] !== message && fingerprint([reduced[index]]) !== hash) index++;
+		if (index === reduced.length) return false;
+		index++;
+	}
+	return true;
+}
+
 type KeyResolver = (provider: string) => string | undefined | Promise<string | undefined>;
 
 async function generateSummary(
 	request: SummaryRequest, model: Model, getApiKey: KeyResolver, options: CompactionOptions,
 ): Promise<string> {
 	if (options.summarize) return options.summarize(request);
-	let apiKey = await getApiKey(model.provider);
+	let apiKey = await getApiKey(model.provider) ?? getProviderEnvApiKey(model.provider);
 	if (!apiKey && model.baseUrl) {
 		const url = new URL(model.baseUrl);
 		if (['http:', 'https:'].includes(url.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) apiKey = 'local';
 	}
 	if (!apiKey) throw new Error('Compaction unavailable without credentials for ' + model.provider);
 	if (request.signal?.aborted) return '';
-	initProviders();
+	if (!getProvider(model.provider)) initProviders();
 	const events = stream(
 		model,
 		{ messages: [{ role: 'user', content: request.prompt, timestamp: Date.now() }] },
@@ -413,29 +455,35 @@ export function createTransformContextFn(
 			if (checkpoint) {
 				const { sourceLength, sourceHash } = checkpoint;
 				const source = messages.slice(0, sourceLength);
-				if (sourceLength > 0 && source.length === sourceLength && fingerprint(source) === sourceHash) {
+				// A checkpoint can predate a stricter pin policy. Never restore it over newly pinned data.
+				if (sourceLength > 0 && source.length === sourceLength && fingerprint(source) === sourceHash &&
+					retainsPins(source, checkpoint.messages, options.pinned)) {
 					cached = { source, messages: [...checkpoint.messages] };
 				}
 				checkpoint = undefined;
 			}
 			if (cached) {
-				if (cached.source.every((message, i) => message === messages[i])) {
+				if (cached.source.every((message, i) => message === messages[i]) &&
+					retainsPins(cached.source, cached.messages, options.pinned)) {
 					active = [...cached.messages, ...messages.slice(cached.source.length)];
 				} else cached = undefined;
 			}
 			const info = getModel();
 			if (!info || signal?.aborted) return active;
-			const budget = resolveCompactionBudget(options.contextWindow ?? info.contextWindow, options);
+			const budget = resolveCompactionBudget(options.contextWindow ?? info.contextWindow, {
+				...options, reserveTokens: Math.max(info.replyTokens ?? 0, options.reserveTokens ?? 0) || undefined,
+			});
 			if (!budget) return active;
 			const fixed = info.nonMessageTokens ?? options.nonMessageTokens ?? 0;
 			const room = budget.thresholdTokens - fixed;
-			if (room <= 0) throw new Error('Fixed request inputs exceed compaction threshold');
-			if (active.length < 2) return active;
+			if (room <= 0) throw new Error('Fixed request inputs exceed compaction threshold (' + fixed + ' tokens for ' + budget.thresholdTokens + ' available)');
+
 			// A provider count from before a reduction no longer describes the working context.
 			const newMessages = cached ? messages.slice(cached.source.length) : messages;
 			const estimate = (items: readonly Message[]) => estimateTotalTokens(items, { ...options, excludeOpaqueReasoning: true });
 			const original = estimate(active);
 			if (Math.max(original, latestProviderPromptTokens(newMessages) - fixed) <= room) return active;
+			if (active.length < 2) throw new Error('Latest message exceeds available context after reserving fixed inputs and reply space');
 			const keepRecentTokens = Math.min(budget.keepRecentTokens, Math.max(1, Math.floor(room * 0.7)));
 			let cut = findCompactionCutPoint(active, keepRecentTokens, options);
 			const pinned = pinnedMessages(active, options.pinned);
@@ -452,9 +500,9 @@ export function createTransformContextFn(
 			const prefix = active.slice(0, cut);
 			const keep = new Set(prefix.filter(message => pinned.has(message)));
 			const earlier = prefix.filter(message => !keep.has(message));
-			if (!earlier.length) return active;
+			if (!earlier.length) throw new Error('No unpinned messages available for compaction');
 			let reduced: Message[] | undefined;
-			if (options.pruneToolOutputs) {
+			if (options.pruneToolOutputs !== false) {
 				const pruned = active.map((message, i) => i < cut && !keep.has(message) ? prune(message) : message);
 				const size = estimate(pruned);
 				if (size <= room && size < original) reduced = pruned;
@@ -466,10 +514,11 @@ export function createTransformContextFn(
 				};
 				const request: SummaryRequest = {
 					messages: earlier, signal, maxTokens: Math.min(budget.summaryMaxTokens, available),
-					prompt: buildCompactionPrompt(options.pruneToolOutputs ? earlier.map(prune) : earlier),
+					prompt: buildCompactionPrompt(options.pruneToolOutputs === false ? earlier : earlier.map(prune)),
 				};
 				const summary = await generateSummary(request, model, getApiKey, options);
 				if (signal?.aborted) return active;
+				if ((options.countTokens ?? estimateTokens)(summary) > request.maxTokens) throw new Error('Summary exceeded its output budget');
 				reduced = replacePrefix(active, cut, summary, keep, options);
 				const size = estimate(reduced);
 				if (size >= original) throw new Error('Summary did not reduce the working context');
@@ -479,7 +528,8 @@ export function createTransformContextFn(
 			active = reduced;
 			// Persistence is best-effort. Keep the reduced working copy on storage failures.
 			const onCompacted = callbacks.onCompacted ?? options.onCompacted;
-			await onCompacted?.(reduced);
+			try { await onCompacted?.(reduced); }
+			catch (error) { options.onError?.(error); }
 			if (options.onCheckpoint) {
 				await options.onCheckpoint({ sourceHash: fingerprint(messages), sourceLength: messages.length, messages: reduced });
 			}
@@ -497,12 +547,13 @@ export function createAgentCompaction(
 	getModel: () => Model,
 	getApiKey: KeyResolver,
 	getFixedTokens: () => number = () => 0,
+	getReplyTokens?: () => number | undefined,
 ) {
 	const config = options === true ? {} : options;
 	return createTransformContextFn(() => {
 		const model = getModel();
 		return {
-			sessionModel: model, model: model.id, provider: model.provider, api: model.api, baseUrl: model.baseUrl,
+			replyTokens: getReplyTokens?.(), sessionModel: model, model: model.id, provider: model.provider, api: model.api, baseUrl: model.baseUrl,
 			contextWindow: model.contextWindow, headers: model.headers,
 			nonMessageTokens: Math.max(getFixedTokens(), config.nonMessageTokens ?? 0),
 		};

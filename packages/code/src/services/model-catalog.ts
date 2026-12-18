@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { existsSync, mkdirSync } from 'fs';
 import { join } from 'path';
 import { createHash } from 'crypto';
@@ -97,7 +98,7 @@ function openDatabase(path: string): SqliteDatabase {
 	try {
 		Database = require('bun:sqlite').Database as DatabaseConstructor;
 	} catch {
-		Database = require('better-sqlite3') as DatabaseConstructor;
+		Database = createRequire(import.meta.url)('better-sqlite3') as DatabaseConstructor;
 	}
 	return new Database(path);
 }

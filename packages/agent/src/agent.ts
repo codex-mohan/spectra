@@ -1,5 +1,5 @@
-import { createAgentCompaction, estimateTokens } from './compaction.js';
-import { AgentMemory } from './memory.js';
+import { createAgentCompaction, inspectContextBudget } from './compaction.js';
+import { AgentMemory, memoryByteBudget } from './memory.js';
 import type {
 	Model,
 	StreamOptions,
@@ -324,11 +324,11 @@ export class Agent {
 	}
 
 	configure(config: AgentRuntimeConfig): void {
-		this.compact = undefined;
 		if (this._isStreaming) {
 			throw new Error('Cannot configure an agent while it is processing a prompt');
 		}
 		this.replaceRuntimeConfig(config);
+		this.compact = undefined;
 	}
 
 	subscribe(listener: AgentEventListener): () => void {
@@ -555,7 +555,7 @@ export class Agent {
 			toolCalls,
 			toolResults,
 			usage: aggregateUsage(messages),
-			stopReason: finalAssistant?.stopReason ?? 'stop',
+			stopReason: finalAssistant?.stopReason ?? (this.errorMessage ? 'error' : 'stop'),
 		};
 		const errorMessage = finalAssistant?.errorMessage ?? this.errorMessage;
 		if (errorMessage) result.errorMessage = errorMessage;
@@ -612,15 +612,15 @@ export class Agent {
 
 			const compaction = this.contextOptions?.compaction;
 			if (compaction) {
-				const count = compaction === true ? estimateTokens : compaction.countTokens ?? estimateTokens;
-				this.compact ??= createAgentCompaction(compaction, () => this.model,
+				const config = compaction === true ? {} : compaction;
+				this.compact ??= createAgentCompaction(config, () => this.model,
 					async provider => (await this.getApiKeyFn?.(provider))
-						?? (provider === this.model.provider ? this.streamOptions?.apiKey : undefined),
+						?? (provider === this.model.provider ? this._runStreamOptions?.apiKey ?? this.streamOptions?.apiKey : undefined),
 					() => {
-						const { systemPrompt, tools, contextMessages } = this.buildContext([]);
-						return count(systemPrompt ?? '') + (tools ? count(JSON.stringify(tools)) : 0)
-							+ (contextMessages?.length ? count(JSON.stringify(contextMessages)) : 0);
-					});
+						const fixed = inspectContextBudget(this.buildContext([]), { countTokens: config.countTokens }).fixed;
+						const window = config.contextWindow ?? this.model.contextWindow;
+						return fixed + (this.memory ? Math.ceil(memoryByteBudget(window) / 4) : 0);
+					}, () => this._runStreamOptions?.maxTokens ?? this.streamOptions?.maxTokens);
 				ctxMessages = await this.compact(ctxMessages, this.abortController!.signal);
 				if (this.abortController?.signal.aborted) break;
 			}
@@ -660,8 +660,18 @@ export class Agent {
 				}
 			}
 
+			if (compaction) {
+				const config = compaction === true ? {} : compaction;
+				const window = config.contextWindow ?? this.model.contextWindow;
+				const budget = inspectContextBudget(context, { ...config, contextWindow: window });
+				const reply = this._runStreamOptions?.maxTokens ?? this.streamOptions?.maxTokens ?? budget.reply ?? 0;
+				if (budget.threshold !== undefined && window && budget.estimated + reply > window) {
+					throw new Error('Context overflow after compaction: ' + budget.fixed + ' fixed, ' +
+						(budget.history + budget.attachments) + ' message and ' + reply + ' reply tokens exceed ' + window);
+				}
+			}
 			const resolvedApiKey = (this.getApiKeyFn ? await this.getApiKeyFn(this.model.provider) : undefined)
-				?? this.streamOptions?.apiKey;
+				?? this._runStreamOptions?.apiKey ?? this.streamOptions?.apiKey;
 			const opts = { ...this.streamOptions, ...this._runStreamOptions, apiKey: resolvedApiKey, signal: this.abortController?.signal };
 
 			let assistantMessage: AssistantMessage;

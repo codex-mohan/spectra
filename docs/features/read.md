@@ -11,7 +11,7 @@
   - `packages/code/src/tools/image-reader.ts` — extension-to-MIME map and base64 image content.
   - `packages/code/src/tools/document-reader.ts` — PDF, DOCX, PPTX, XLSX, EPUB, RTF, ipynb to markdown/text.
   - `packages/code/src/tools/archive-reader.ts` — zip/tar member and listing reads.
-  - `packages/code/src/tools/sqlite-reader.ts` — read-only SQLite queries.
+  - `packages/code/src/tools/sqlite-reader.ts` — read-only SQLite queries. Node loads the driver with `createRequire` when a database is opened.
   - `packages/code/src/tools/source-summary.ts` — tree-sitter structural summaries for large source files.
 - Collaborators: `packages/code/src/internal-urls/` (scheme router, artifact store), `packages/code/src/security/ssrf-guard.ts`, `packages/code/src/services/session-store.ts`.
 

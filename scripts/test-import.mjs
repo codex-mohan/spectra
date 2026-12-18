@@ -1,87 +1,59 @@
-import { execSync } from 'child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync, readdirSync } from 'fs';
-import { join, dirname } from 'path';
-import { tmpdir } from 'os';
-import { fileURLToPath } from 'url';
+import { execSync } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const root = join(__dirname, '..');
-const tmpDir = mkdtempSync(join(tmpdir(), 'spectra-verify-'));
-
-function run(cmd, opts = {}) {
-	console.log(`$ ${cmd}`);
-	execSync(cmd, { stdio: 'inherit', cwd: opts.cwd || root, ...opts });
-}
+const root = fileURLToPath(new URL('../', import.meta.url));
+const temp = mkdtempSync(join(tmpdir(), 'spectra-verify-'));
+const run = (command, cwd = temp) => execSync(command, {
+	cwd, stdio: 'inherit', env: { ...process.env, SPECTRA_HOME: join(temp, 'state') },
+});
 
 try {
-	// 1. Build
-	console.log('\n=== 1. Build ===');
-	run('bun run build');
-
-	// 2. Resolve workspace:* → ^version
-	console.log('\n=== 2. Resolve workspace:* ===');
-	run('node scripts/resolve-workspace-deps.mjs');
-
-	// 3. Pack tarballs
-	console.log('\n=== 3. Pack tarballs ===');
-	for (const pkg of ['ai', 'agent', 'app', 'code']) {
-		const pkgDir = join(root, 'packages', pkg);
-		run(`npm pack --pack-destination "${tmpDir}"`, { cwd: pkgDir });
-	}
-
-	// 4. Install from tarballs using npm install ./tarball.tgz syntax
-	console.log('\n=== 4. Install from tarballs ===');
-	const tarballs = readdirSync(tmpDir).filter((f) => f.endsWith('.tgz'));
-	for (const t of tarballs) {
-		run(`npm install "./${t}" --legacy-peer-deps`, { cwd: tmpDir });
-	}
-
-	// 5. Write and run import test
-	console.log('\n=== 5. Run import test ===');
-	writeFileSync(
-		join(tmpDir, 'verify.mjs'),
-		[
-			'import { EventStream, stream } from "@mohanscodex/spectra-ai";',
-			'import { Agent, defineTool } from "@mohanscodex/spectra-agent";',
-			'import { SessionManager } from "@mohanscodex/spectra-app";',
-			'import { loadConfig, SessionStore } from "@mohanscodex/spectra-code";',
-			'import { z } from "zod";',
-			'',
-			'new EventStream();',
-			'console.assert(typeof stream === "function", "stream must be a function");',
-			'',
-			'const tool = defineTool({',
-			'  name: "greet", description: "test",',
-			'  parameters: z.object({ name: z.string() }),',
-			'  execute: async ({ name }) => ({ content: [{ type: "text", text: `Hi ${name}` }] }),',
-			'});',
-			'console.assert(tool.name === "greet", "tool name mismatch");',
-			'tool.prepareArguments({ name: "x" });',
-			'',
-			'new Agent({ name: "a", instructions: "i", model: "m", tools: [tool] });',
-			'new SessionManager({ model: "anthropic/claude-3-haiku-20240307" });',
-			'console.assert(typeof loadConfig === "function", "loadConfig must be a function");',
-			'console.assert(typeof SessionStore === "function", "SessionStore must be a constructor");',
-			'',
-			'',
-			'console.log("✓ All imports verified -- ready to publish");',
-		].join('\n'),
-	);
-	run('node verify.mjs', { cwd: tmpDir });
-
-	console.log('\n=== ✅ IMPORT TEST PASSED ===');
-} catch (err) {
-	console.error('\n=== ❌ IMPORT TEST FAILED ===', err.message);
-	process.exitCode = 1;
+	run('bun run build', root);
+	// Stage the publishable files outside the checkout. Never rewrite workspace manifests.
+	const packages = ['ai', 'agent', 'app', 'code'];
+	const manifests = packages.map(name => JSON.parse(readFileSync(join(root, 'packages', name, 'package.json'), 'utf8')));
+	const versions = new Map(manifests.map(pkg => [pkg.name, pkg.version]));
+	const tarballs = packages.map((name, i) => {
+		const source = join(root, 'packages', name);
+		const stage = join(temp, name);
+		mkdirSync(stage);
+		const pkg = manifests[i];
+		for (const section of ['dependencies', 'devDependencies', 'peerDependencies']) {
+			for (const [key, value] of Object.entries(pkg[section] ?? {})) {
+				if (!value.startsWith('workspace:')) continue;
+				if (!versions.has(key)) throw new Error('Missing workspace package ' + key);
+				pkg[section][key] = '^' + versions.get(key);
+			}
+		}
+		writeFileSync(join(stage, 'package.json'), JSON.stringify(pkg, null, 2));
+		for (const file of [...pkg.files, 'README.md', 'LICENSE']) {
+			if (existsSync(join(source, file))) cpSync(join(source, file), join(stage, file), { recursive: true });
+		}
+		const [pack] = JSON.parse(execSync('npm pack --json --pack-destination ..', { cwd: stage, encoding: 'utf8' }));
+		console.log(pkg.name, pack.size, 'packed bytes,', pack.unpackedSize, 'unpacked bytes');
+		return './' + pack.filename;
+	});
+	writeFileSync(join(temp, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
+	const install = 'npm install --no-audit --no-fund --prefer-online --legacy-peer-deps --ignore-scripts ';
+	run(install + tarballs.slice(0, 2).join(' ') + ' zod@3');
+	cpSync(join(root, 'scripts/sdk-consumer.mjs'), join(temp, 'verify.mjs'));
+	run('node verify.mjs');
+	const examples = [...readFileSync(join(root, 'SDK.md'), 'utf8').matchAll(/^```ts\r?\n([\s\S]*?)^```/gm)];
+	if (examples.length < 2) throw new Error('Missing SDK examples');
+	const files = examples.map(([, source], index) => {
+		const file = 'example-' + index + '.ts';
+		writeFileSync(join(temp, file), source);
+		return file;
+	});
+	const tsc = join(root, 'packages/agent/node_modules/typescript/bin/tsc');
+	run('node "' + tsc + '" --noEmit --skipLibCheck --strict --target es2022 --module nodenext ' + files.join(' '));
+	run(install + tarballs.join(' '));
+	run(`node --input-type=module -e "import {SessionManager} from '@mohanscodex/spectra-app'; import {loadConfig,SessionStore} from '@mohanscodex/spectra-code'; new SessionManager({model:'anthropic/claude-3-haiku-20240307'}); if ([loadConfig,SessionStore].some(v => typeof v !== 'function')) throw Error('Invalid exports')"`);
+	if (existsSync(join(temp, 'state', 'jobs.db'))) throw new Error('Package import opened the job store');
+	console.log('All package imports passed');
 } finally {
-	console.log('\n=== 7. Clean up ===');
-	try {
-		execSync('git checkout packages/agent/package.json packages/app/package.json packages/code/package.json', { cwd: root, stdio: 'pipe' });
-	} catch {
-		/* ok */
-	}
-	if (existsSync(tmpDir)) {
-		rmSync(tmpDir, { recursive: true });
-		console.log('  ✓ Cleaned up');
-	}
+	rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
 }

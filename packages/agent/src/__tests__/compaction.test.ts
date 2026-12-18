@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AssistantMessageEventStream, registerProvider, unregisterProvider } from '@mohanscodex/spectra-ai';
 import type { AssistantMessage, Message, Model, ToolResultMessage } from '@mohanscodex/spectra-ai';
-import { createAgentCompaction, estimateTotalTokens, needsCompaction } from '../compaction.js';
+import { createAgentCompaction, estimateTotalTokens, inspectContextBudget, needsCompaction } from '../compaction.js';
 import type { CompactionCheckpoint, CompactionOptions } from '../compaction.js';
 
 const model: Model = { id: 'main', provider: 'fixture', api: 'fixture', name: 'Main', contextWindow: 1024 };
@@ -63,7 +63,7 @@ describe('agent compaction', () => {
 	it('prunes old output before summarization while keeping artifact references', async () => {
 		const large: ToolResultMessage = { ...result, content: [{ type: 'text', text: 'x'.repeat(8000) + ' artifact://ref' }] };
 		const summarize = vi.fn(() => 'reduced');
-		const output = await compact({ summarize, pruneToolOutputs: true })([call, large, latest]);
+		const output = await compact({ summarize })([call, large, latest]);
 		expect(output[0]).toBe(call);
 		expect(JSON.stringify(output[1])).toContain('artifact://ref');
 		expect(estimateTotalTokens(output)).toBeLessThan(819);
@@ -83,7 +83,7 @@ describe('agent compaction', () => {
 	it('retries the cut after an oversized recent result while respecting the summary budget', async () => {
 		const large: ToolResultMessage = { ...result, content: [{ type: 'text', text: 'x'.repeat(8000) }] };
 		const summarize = vi.fn(() => 'summary');
-		const transform = createAgentCompaction({ summarize, summaryMaxTokens: 85 }, () => model, () => undefined);
+		const transform = createAgentCompaction({ summarize, pruneToolOutputs: false, summaryMaxTokens: 85 }, () => model, () => undefined);
 		const output = await transform([call, large, latest]);
 		expect(output[1]).toBe(latest);
 		expect(summarize).toHaveBeenCalledWith(expect.objectContaining({ messages: [call, large], maxTokens: 85 }));
@@ -135,4 +135,45 @@ describe('agent compaction', () => {
 			unregisterProvider(summaryModel.provider);
 		}
 	});
+});
+
+
+it('accounts for fixed inputs, attachments, memory and reserved reply space', () => {
+	const report = inspectContextBudget({
+		systemPrompt: 'abcd', contextMessages: [{ role: 'developer', content: 'role' }],
+		tools: [{ name: 'read', description: 'read', parameters: { type: 'object', properties: {} } }],
+		messages: [{ role: 'user', timestamp: 1, content: [
+			{ type: 'text', text: 'ask' }, { type: 'image', data: 'YQ==', mimeType: 'image/png' },
+		] }],
+	}, { contextWindow: 8192, countTokens: text => text.length, memoryText: 'notes', reserveTokens: 2048, thresholdTokens: 8100 });
+	expect(report).toMatchObject({ instructions: 4, memory: 5, attachments: 1200, history: 7, reply: 2048, threshold: 6144 });
+	expect(report.role).toBeGreaterThan(0);
+	expect(report.tools).toBeGreaterThan(0);
+	expect(report.remaining).toBe(6144 - report.fixed - 1207);
+});
+
+it('rejects a cached summary when newly pinned content would disappear', async () => {
+	const fact = user('decision');
+	const source = [old, fact, latest];
+	let checkpoint: CompactionCheckpoint | undefined;
+	let pin = false;
+	const transform = compact({ pinned: message => pin && message === fact, summarize: () => 'summary',
+		onCheckpoint: value => { checkpoint = value; } });
+	await transform(source);
+	const saved = checkpoint;
+	pin = true;
+	expect(await transform(source)).toContain(fact);
+	const restored = compact({ checkpoint: saved, pinned: m => m === fact, summarize: () => 'again' });
+	expect(await restored(source)).toContain(fact);
+});
+
+it('reserves the requested output before choosing a cut and preserves checkpoints on callback failure', async () => {
+	const onCheckpoint = vi.fn();
+	const onError = vi.fn();
+	const history = [user('x'.repeat(2500)), latest];
+	const transform = createAgentCompaction({ summarize: () => 'reduced', onCheckpoint, onError,
+		onCompacted: () => { throw new Error('offline'); } }, () => model, () => undefined, () => 0, () => 512);
+	expect((await transform(history))[0].content).toContain('reduced');
+	expect(onError).toHaveBeenCalledOnce();
+	expect(onCheckpoint).toHaveBeenCalledOnce();
 });

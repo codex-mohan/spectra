@@ -43,6 +43,9 @@
 
 ## Flow
 
+Node ES modules load the SQLite driver through `createRequire` when opening a store. Bun uses its built-in driver.
+
+
 The [headless runner](headless.md) validates explicit resume IDs against workspace, role, model and provider before restoring messages. It saves each completed message and includes prior assistant usage in cost checks.
 
 

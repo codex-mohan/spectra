@@ -1,7 +1,7 @@
 import { createCodingSession } from './session.js';
 import { resolve } from 'node:path';
 import { realpathSync } from 'node:fs';
-import { getPricingStatus, initProviders } from '@mohanscodex/spectra-ai';
+import { getPricingStatus, initProviders, type Message } from '@mohanscodex/spectra-ai';
 import { loadConfig } from '../services/config.js';
 import { loadAgentCatalog } from '../agents/index.js';
 import { assembleWorkspaceTools, createWorkspaceSecurity } from '../tools/index.js';
@@ -62,7 +62,7 @@ export async function* createAgentEvents(options: HeadlessRunOptions, signal: Ab
 		const model = resolveCodingModel(provider, modelId, custom, session.id, effort);
 		const { contextWindow } = model;
 		let spend = 0;
-		const charge = (message: import('@mohanscodex/spectra-ai').Message) => {
+		const charge = (message: Message, prior = false) => {
 			if (options.maxCost === undefined || message.role !== 'assistant' ||
 				message.stopReason === 'error' || message.stopReason === 'aborted') return;
 			const cost = message.usage.cost?.total;
@@ -71,9 +71,12 @@ export async function* createAgentEvents(options: HeadlessRunOptions, signal: Ab
 				throw new HeadlessBudgetError('Cannot enforce --max-cost without priced usage.');
 			}
 			spend += cost;
-			if (spend >= options.maxCost) throw new HeadlessBudgetError('Cost limit reached ($' + spend + ').');
+			const pending = prior || message.content.some(block => block.type === 'toolCall');
+			if (spend > options.maxCost || (pending && spend === options.maxCost)) {
+				throw new HeadlessBudgetError('Cost limit reached ($' + spend + ').');
+			}
 		};
-		for (const message of session.messages) charge(message);
+		for (const message of session.messages) charge(message, true);
 		if (options.maxCost !== undefined && getPricingStatus(model) === 'unknown') {
 			throw new HeadlessBudgetError('Cannot enforce --max-cost without model pricing.');
 		}

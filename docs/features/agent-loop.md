@@ -51,6 +51,9 @@
 
 ## Flow
 
+With SDK compaction enabled, a final over-window request terminates before inference. The request-specific API key also reaches the session summarizer. See [context compaction](context-compaction.md) for estimation, checkpoint and error behavior.
+
+
 The `instructions` alias supplies the system prompt when `systemPrompt` is absent. Optional `context.compaction` runs after history transformation. With `memory: true`, each agent has a private store accessible through `agent.memory`. Recall modifies only the outbound request before the model hook. Applications can supply a scoped memory store. The SDK also exports tool policies, `RunBudget` and model selection helpers for explicit use. Closing a run iterator cancels outstanding work and removes its external abort listener.
 
 

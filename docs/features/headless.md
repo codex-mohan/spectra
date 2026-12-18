@@ -35,6 +35,9 @@ Invalid input or limits detected by the runner exit with 2. Command-line syntax 
 
 ## Flow
 
+An exact cost match can complete the final response. A pending tool call or resumed run at the cap stops before additional work. An overshoot always reports budget exhaustion.
+
+
 1. Resolve the workspace, agent and provider. Check resume compatibility before dispatch.
 2. Build permission-wrapped tools, role instructions, memory recall and model-aware compaction. The role supplies the default turn cap.
 3. Save completed messages and check usage before further tool or model work. A recoverable tool failure goes back to the model.

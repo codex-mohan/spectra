@@ -19,6 +19,19 @@ The 8K Build fixture retains all 24 tool names and executable handlers. It prese
 
 The [workspace policy tests](packages/code/src/__tests__/workspace-policy.test.ts) cover workspace isolation, ACP permission decisions, mixed read/write tools, long project files, loopback compaction and an eleven-step ACP run with a fake provider. No live model quality benchmark has been run. Extremely large extension catalogs, individual tool results and user inputs can still exceed a window.
 
+## Follow-up review of ae9fe52
+
+The review covered the 84-file change across SDK primitives, app session wiring, host setup, workspace permissions, tools, memory, tests, release notes and feature contracts. The [installed SDK fixture](SDK.md) isolates package behavior from host policy. The original request measurements below remain historical.
+
+| Finding | Correction and regression evidence |
+| --- | --- |
+| The import script rewrote source manifests and instantiated an invalid model string. Importing Code opened SQLite immediately. | Stage publishable files outside the repository, validate the public examples, then check all package imports and verify no jobs database appeared. |
+| An override could consume the reply reserve. Restored summaries could hide newly pinned content. | Account for fixed inputs, preserve reply capacity and revalidate cached and restored pins. See `compaction.test.ts` and `agent-convenience.test.ts`. |
+| A finished response exactly at the spending cap was classified as exhausted. | Allow completion at equality and still block additional work. The CLI fixture checks exact completion, overshoot, pending tools and resumed spend. |
+| User skills could alter proposal test results. | Isolate compatibility roots as well as the application home in `propose-skill.test.ts`. |
+
+The review used synthetic providers and Windows tests. Live model quality, OS sandboxing, unattended workflows and the reproducible harness baseline remain outside this evidence.
+
 ## Original findings
 
 **Fix permission and workspace consistency first. Then make the initial request fit.** The 8K Build fixture exceeds its window before the model can reply. Removing memory alone would leave only 114 estimated tokens for output. Changing the summarizer cannot shrink the system prompt or tools.

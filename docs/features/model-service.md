@@ -47,6 +47,9 @@
 
 ## Flow
 
+The catalog opens the Node SQLite adapter through `createRequire`. Bun keeps its native SQLite path.
+
+
 1. `resolveModelsForProvider` reads the credential, builds a discovery context, and passes `authoritative: providerId === 'openai-codex'` (`model-service.ts:96-121`).
 2. `buildDiscoveryContext` returns `undefined` for missing credentials or `type: 'wellknown'` (local providers). For API credentials it sends `{ apiKey: key }`; for OAuth it sends the access token. Codex OAuth adds `ChatGPT-Account-Id`; OpenCode gateway providers add the client `User-Agent` without a session id (`:55-77`).
 3. `resolveModelCatalog` computes `scopeKey = sha256(providerId + '\0' + accountId + '\0' + normalizedBaseUrl).slice(0, 16)`; provider id is lowercased, account id lowercased, and the base URL has trailing slashes and host/protocol case normalized (`model-catalog.ts:71-78,510-519`).

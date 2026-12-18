@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,12 +34,13 @@ function validArgs(overrides: Record<string, unknown> = {}): Record<string, unkn
 
 describe('propose_skill tool', () => {
 	let home: string;
-	let originalHome: string | undefined;
 
 	beforeEach(() => {
 		home = mkdtempSync(join(tmpdir(), 'spectra-propose-skill-'));
-		originalHome = process.env.SPECTRA_HOME;
-		process.env.SPECTRA_HOME = home;
+		// Skill discovery reads both compatibility roots in addition to Spectra's data directory.
+		vi.stubEnv('HOME', home);
+		vi.stubEnv('USERPROFILE', home);
+		vi.stubEnv('SPECTRA_HOME', home);
 		clearPendingSkills();
 		invalidateSkillCatalog();
 	});
@@ -47,8 +48,7 @@ describe('propose_skill tool', () => {
 	afterEach(() => {
 		clearPendingSkills();
 		invalidateSkillCatalog();
-		if (originalHome === undefined) delete process.env.SPECTRA_HOME;
-		else process.env.SPECTRA_HOME = originalHome;
+		vi.unstubAllEnvs();
 		rmSync(home, { recursive: true, force: true });
 	});
 
