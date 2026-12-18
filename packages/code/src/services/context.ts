@@ -1,3 +1,4 @@
+import { preloadMemory, type MemoryContextOptions } from './memory-context.js';
 import { createHash } from 'crypto';
 import { readFileSync, statSync } from 'fs';
 import { dirname, isAbsolute, resolve } from 'path';
@@ -9,7 +10,7 @@ import {
 import { getEnvironmentPrompt, getSystemPrompt } from '../utils/platform.js';
 import type { ProjectReferenceConfig } from './config.js';
 import type { ContextMessage } from '@mohanscodex/spectra-ai';
-import { pluginHost } from '../plugins/host.js';
+import { workspacePluginHost } from '../plugins/host.js';
 
 const DEFAULT_MAX_IMPORT_DEPTH = 5;
 const DEFAULT_MAX_FILE_CHARS = 1_000_000;
@@ -77,7 +78,7 @@ export function composeContext(options: ContextComposeOptions = {}): ContextResu
 		: '';
 	const referencePrompt = renderReferences(options.references ?? [], cwd, diagnostics);
 	const renderedSources = sources.map(renderSource);
-	const pluginSections = pluginHost.promptSections().map((section) => section.text).filter(Boolean);
+	const pluginSections = workspacePluginHost(cwd).promptSections().map((section) => section.text).filter(Boolean);
 	const sections = [baseSystemPrompt, environment, referencePrompt, ...pluginSections, ...renderedSources].filter(Boolean);
 	const systemPrompt = sections.join('\n\n');
 	return {
@@ -100,10 +101,13 @@ export function loadContext(cwd?: string, options: Omit<ContextComposeOptions, '
 	return composeContext({ ...options, cwd });
 }
 
-export function buildContextMessages(agentPrompt?: string): readonly ContextMessage[] | undefined {
+export function buildContextMessages(agentPrompt?: string, memory?: MemoryContextOptions): readonly ContextMessage[] | undefined {
 	const prompt = agentPrompt?.trim();
-	if (!prompt) return undefined;
-	return [{ role: 'developer', content: prompt }];
+	const messages: ContextMessage[] = [];
+	if (prompt) messages.push({ role: 'developer', content: prompt });
+	const notes = memory && preloadMemory(memory);
+	if (notes) messages.push({ role: 'developer', content: notes });
+	return messages.length ? messages : undefined;
 }
 
 function renderReferences(

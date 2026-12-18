@@ -21,6 +21,20 @@ async function main() {
 		.epilogue(chalk.dim('Spectra Code — AI coding agent in your terminal'));
 
 	// Default: launch TUI
+	cli.command('run [input..]', 'Run a coding task without the TUI', (y) => y
+		.strictOptions().positional('input', { describe: 'Task text (or read from stdin)', type: 'string' })
+		.option('workspace', { type: 'string' }).option('agent', { type: 'string' }).option('model', { type: 'string' })
+		.option('reasoning-effort', { type: 'string' }).option('max-time', { type: 'number' }).option('max-turns', { type: 'number' })
+		.option('max-cost', { type: 'number' }).option('resume', { type: 'string' }).option('jsonl', { type: 'boolean', default: false }), async (argv) => {
+		const { runHeadlessCli } = await import('./runtime/headless.js');
+		const input = Array.isArray(argv.input) ? argv.input.join(' ') : String(argv.input ?? '');
+		process.exitCode = await runHeadlessCli({
+			input, workspace: argv.workspace, agent: argv.agent, model: argv.model,
+			reasoningEffort: argv.reasoningEffort, maxTurns: argv.maxTurns, maxCost: argv.maxCost,
+			maxTimeMs: argv.maxTime === undefined ? undefined : argv.maxTime * 1000,
+			sessionId: argv.resume, format: argv.jsonl ? 'jsonl' : 'text',
+		});
+	});
 	cli.command(
 		'$0',
 		false,

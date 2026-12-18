@@ -3,6 +3,7 @@ import { c } from '../theme.js';
 import { readEntries, getMemoryUsage, addEntry, removeEntry, type MemoryTarget } from '../../services/memory.js';
 
 interface MemoryDialogProps {
+	cwd?: string;
 	onClose: () => void;
 	termWidth: number;
 	termHeight: number;
@@ -10,6 +11,9 @@ interface MemoryDialogProps {
 }
 
 const TABS: { key: MemoryTarget; label: string }[] = [
+	{ key: 'profile', label: 'Profile' },
+	{ key: 'preferences', label: 'Preferences' },
+	{ key: 'recent', label: 'Today' },
 	{ key: 'user', label: 'User' },
 	{ key: 'memory', label: 'Memory' },
 	{ key: 'project', label: 'Project' },
@@ -31,8 +35,8 @@ function printableKey(key: any): string | null {
 	return null;
 }
 
-export function MemoryDialog({ onClose, termWidth, termHeight, registerHandler }: MemoryDialogProps) {
-	const [tab, setTab] = useState<MemoryTarget>('user');
+export function MemoryDialog({ cwd, onClose, termWidth, termHeight, registerHandler }: MemoryDialogProps) {
+	const [tab, setTab] = useState<MemoryTarget>('profile');
 	const [entries, setEntries] = useState<string[]>([]);
 	const [usage, setUsage] = useState({ used: 0, limit: 0, entries: 0 });
 	const [mode, setMode] = useState<'view' | 'add' | 'remove'>('view');
@@ -41,24 +45,39 @@ export function MemoryDialog({ onClose, termWidth, termHeight, registerHandler }
 	const [selectedIdx, setSelectedIdx] = useState(0);
 
 	const refresh = (target: MemoryTarget) => {
-		setEntries(readEntries(target));
-		setUsage(getMemoryUsage(target));
+		try {
+			setEntries(readEntries(target, cwd));
+			setUsage(getMemoryUsage(target, cwd));
+			setStatusMsg('');
+		} catch {
+			setEntries([]);
+			setUsage({ used: 0, limit: 0, entries: 0 });
+			setStatusMsg('Cannot read this memory file.');
+		}
 		setSelectedIdx(0);
+	};
+
+	const save = (change: typeof addEntry, entry: string) => {
+		try {
+			const result = change(tab, entry, cwd);
+			if (result.success) {
+				setInput('');
+				setMode('view');
+				refresh(tab);
+			}
+			setStatusMsg(result.message);
+		} catch {
+			setStatusMsg('Cannot update this memory file. Check permissions and locks.');
+		}
 	};
 
 	const submitAdd = () => {
 		const entry = input.trim();
 		if (!entry) { setStatusMsg('Entry cannot be empty'); return; }
-		const result = addEntry(tab, entry);
-		setStatusMsg(result.message);
-		if (result.success) {
-			setInput('');
-			setMode('view');
-			refresh(tab);
-		}
+		save(addEntry, entry);
 	};
 
-	useEffect(() => { refresh(tab); }, [tab]);
+	useEffect(() => { refresh(tab); }, [tab, cwd]);
 
 	useEffect(() => {
 		const handler = (key: any) => {
@@ -94,9 +113,7 @@ export function MemoryDialog({ onClose, termWidth, termHeight, registerHandler }
 				if (key.name === 'return' || key.name === 'enter') {
 					const entry = entries[selectedIdx];
 					if (!entry) return;
-					const result = removeEntry(tab, entry);
-					setStatusMsg(result.message);
-					if (result.success) { setMode('view'); refresh(tab); }
+					save(removeEntry, entry);
 					return;
 				}
 				if (key.name === 'up' && selectedIdx > 0) { setSelectedIdx(selectedIdx - 1); return; }
@@ -104,7 +121,7 @@ export function MemoryDialog({ onClose, termWidth, termHeight, registerHandler }
 			}
 		};
 		registerHandler?.(handler);
-	}, [onClose, registerHandler, tab, mode, input, entries, selectedIdx]);
+	}, [cwd, onClose, registerHandler, tab, mode, input, entries, selectedIdx]);
 
 	const mw = Math.min(70, termWidth - 4);
 	const ml = Math.floor((termWidth - mw) / 2);

@@ -41,13 +41,15 @@
 
 1. Validate the request (`normalizeTaskArgs`): resolve the agent, reject primary-only agents, require a parent session.
 2. For each item create a child session and a `queued` job; register a `JobHandle`.
-3. `runAttempt` transitions the job to `running`, builds the child config (`filterToolsByAgent`, filtered MCP tools, new security manager), and calls `runSubagent`.
+3. `runAttempt` transitions the job to `running`, builds the child config (`filterToolsByAgent`, filtered MCP tools, inherited security manager), and calls `runSubagent`.
 4. Streamed child events are tailed into the renderer (best effort); completed messages are appended to the child session.
 5. A result with `paused` moves the job to `paused`; otherwise `complete`/`fail`. Retryable transport failures retry once when no assistant output was committed.
 6. Foreground mode awaits all items (concurrency 4); background mode returns immediately. Foreground tasks register with `autoBackground`; a new user prompt promotes the open waiter so the turn ends and the task keeps running.
 7. `task_id` resumes through the registered handle (history restored from the child session).
 
 ## State / persistence
+
+Subagents refresh workspace-only [memory](memory-tool.md) for each model request. They inherit the resolved model window and effort unless a child effort is specified. Automatic compaction preserves recent work and tool pairs.
 
 - Jobs in `~/.spectra/jobs.db` (SQLite, `bun:sqlite` under Bun, `better-sqlite3` under Node); rows survive restarts.
 - Running rows are recovered as `paused` on the next registry load.
@@ -56,7 +58,7 @@
 ## Security
 
 - Child tool access is filtered by the subagent definition; read-only agents get read-only tools.
-- Child tools get a fresh `SecurityManager` scoped to the child session, so a narrow parent profile can be enforced independently.
+- Children use the parent workspace security manager and the intersection of all ancestor and child role policies. A General child of Plan cannot recover write access. Restricted roles cannot resume a previously authorized task.
 - External tool/MCP access follows the parent's env and permission configuration.
 - Prompt composition contracts: assignment, shared context, reporting, and the subagent system prompt.
 

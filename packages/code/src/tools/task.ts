@@ -1,8 +1,10 @@
+import { prepareInstructions, requestHooks } from '../services/request-policy.js';
+import { filterToolsByDefinition } from '../agents/tool-filter.js';
 import { z } from 'zod';
 import type { Message } from '@mohanscodex/spectra-ai';
 import type { SpectraTool } from './types.js';
 import { errorResult, textResult } from './utils.js';
-import { getAgentDefinition, getSubagents, filterToolsByAgent } from '../agents/index.js';
+import { getAgentDefinition, getSubagents } from '../agents/index.js';
 import type { AgentDefinition } from '../agents/types.js';
 import type { AgentRegistryConfig } from '../agents/registry.js';
 import type { SecurityManager } from '../security/index.js';
@@ -117,16 +119,19 @@ function createSubagentConfig(
 	signal?: AbortSignal,
 	extra: Partial<SubagentConfig> = {},
 ): SubagentConfig {
+	const composed = loadContext(context.cwd, {
+		model: config.model.id, provider: config.model.provider,
+		sessionStartedAt: context.sessionStartedAt, references: context.references,
+	});
+	const { systemPrompt, tools: ready } = prepareInstructions(composed, [...tools], config.model.contextWindow, config.model.provider, def.prompt);
+	const effort = def.thinkingLevel ?? config.thinkingEffort;
 	return {
-		model: config.model,
-		systemPrompt: buildSubagentSystemPrompt(context.cwd, {
-			model: config.model.id,
-			provider: config.model.provider,
-			sessionStartedAt: context.sessionStartedAt,
-			references: context.references,
+		model: { ...config.model, reasoning: effort ? !['off', 'none'].includes(effort) : config.model.reasoning }, systemPrompt, tools: ready,
+		...requestHooks(config.model, context.cwd, config.getApiKey ?? (() => undefined), systemPrompt, ready, def.prompt, true),
+		streamOptions: effort ? { thinkingEffort: effort === 'off' ? 'none' : effort } : undefined,
+		contextMessages: buildContextMessages(def.prompt, {
+			cwd: context.cwd, config: loadConfig(context.cwd).memory, projectOnly: true, contextWindow: config.model.contextWindow,
 		}),
-		tools,
-		contextMessages: buildContextMessages(def.prompt),
 		...(def.maxTurns ? { maxTurns: def.maxTurns } : {}),
 		...(signal ? { signal } : {}),
 		...(context.sessionId ? { sessionId: context.sessionId } : {}),
@@ -189,15 +194,18 @@ Set background=true to return immediately with job ids; use the job tool to insp
 			const owner = ctx.sessionId ?? parentSessionId;
 			if (!owner) {
 				const candidate = args.agent || args.subagent_type || args.tasks?.[0]?.agent;
-				if (candidate && !getAgentDefinition(candidate)) {
-					return errorResult(`Unknown subagent "${candidate}". Available: ${getSubagents().join(', ')}`);
+				if (candidate && !getAgentDefinition(candidate, config.catalog)) {
+					return errorResult(`Unknown subagent "${candidate}". Available: ${getSubagents(config.catalog).join(', ')}`);
 				}
 				return errorResult('task requires a parent session');
 			}
 
 			if (args.task_id) {
+				if (config.parentRoles?.some(r => r.tools || r.disallowedTools?.length || ['plan', 'debug', 'explore'].includes(r.name))) {
+					return errorResult('Cannot resume a previously authorized job from a restricted role');
+				}
 				const existing = jobRegistry.get(args.task_id);
-				if (!existing) return errorResult(`Unknown task_id: ${args.task_id}`);
+				if (!existing || existing.parentSessionId !== owner) return errorResult(`Unknown task_id: ${args.task_id}`);
 				const handle = (await import('../services/job-control.js')).getJobHandle(args.task_id);
 				if (!handle) return errorResult(`Task ${args.task_id} cannot resume (not live in this process).`);
 				await handle.resume(args.prompt);
@@ -225,9 +233,9 @@ Set background=true to return immediately with job ids; use the job tool to insp
 				if (!agentName) return errorResult('task requires an agent for every item');
 				if (names.has(agentName + (item.name ?? '')) && item.name) return errorResult(`Duplicate task name: ${item.name}`);
 				if (item.name) names.add(agentName + item.name);
-				const def = getAgentDefinition(agentName);
-				if (!def) return errorResult(`Unknown subagent "${agentName}". Available: ${getSubagents().join(', ')}`);
-				if (def.mode === 'primary') return errorResult(`"${agentName}" is a primary agent, not a subagent. Available: ${getSubagents().join(', ')}`);
+				const def = getAgentDefinition(agentName, config.catalog);
+				if (!def) return errorResult(`Unknown subagent "${agentName}". Available: ${getSubagents(config.catalog).join(', ')}`);
+				if (def.mode === 'primary') return errorResult(`"${agentName}" is a primary agent, not a subagent. Available: ${getSubagents(config.catalog).join(', ')}`);
 
 				const description = item.description || item.name || `Task ${index + 1}`;
 				const child = sessionStore?.createChild(owner, {
@@ -250,7 +258,7 @@ Set background=true to return immediately with job ids; use the job tool to insp
 			}
 
 			const session = sessionStore?.get(owner);
-			const cwd = session?.directory || process.cwd();
+			const cwd = session?.directory || config.cwd || process.cwd();
 			const loadedConfig = loadConfig(cwd);
 			const references = loadedConfig.references;
 			const concurrency = Math.min(16, Math.max(1, loadedConfig.tasks?.maxConcurrency ?? 4));
@@ -265,10 +273,11 @@ Set background=true to return immediately with job ids; use the job tool to insp
 
 				const controller = new AbortController();
 				controllers.set(entry.jobId, controller);
-				const tools = filterToolsByAgent(
-					(await import('./index.js')).createAllToolsWithSecurity(security, config, sessionStore, entry.childId ?? entry.jobId),
-					entry.agentName,
-				).filter((tool) => tool.name !== 'propose_skill');
+				const parentRoles = [...(config.parentRoles ?? []), entry.def];
+				const inherited = { ...config, parentRoles, thinkingEffort: entry.def.thinkingLevel ?? config.thinkingEffort };
+				const pool = (await import('./index.js')).createAllToolsWithSecurity(security, inherited, sessionStore, entry.childId ?? entry.jobId, undefined, cwd)
+					.filter(tool => !['ask', 'propose_skill'].includes(tool.name) && (loadedConfig.memory?.enabled !== false || tool.name !== 'memory'));
+				const tools = parentRoles.reduce((allowed, role) => filterToolsByDefinition(allowed, role), pool);
 
 				const deadline = maxRuntimeMs ? setTimeout(() => controller.abort(), maxRuntimeMs) : undefined;
 				let attempt = 0;

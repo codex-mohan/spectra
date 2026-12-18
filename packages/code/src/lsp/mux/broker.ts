@@ -139,8 +139,8 @@ function killProcessTree(proc: ChildProcessWithoutNullStreams): void {
 		try {
 			// Synchronous so callers (reload/shutdown replies, tests) observe the
 			// processes as already gone instead of racing an async taskkill.
-			spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-			return;
+			const result = spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+			if (result.status === 0) return;
 		} catch {
 			// Fall through to the direct signal.
 		}

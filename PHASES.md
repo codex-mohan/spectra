@@ -43,14 +43,29 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | 5 | Settings registry, tabbed UI, config CLI | L | done | 1 |
 | 6 | Browser automation | L | done | 5 |
 | 7 | Plugin system | XL | done (MVP) | 4, 5 |
-| 8 | Adaptive agent profiles (recursive refinement) | XL | blocked | 5, 7 |
 | 9.5 | First-run onboarding and setup | M | done | 5 |
 | 9.6 | Test reliability: ACP client and flaky suites | S | done | — |
-| 9 | Trust, distribution, and evidence | XL | in progress | — |
+| 9 | Trust, distribution and evidence (parent of 9A–9F) | XL | in progress | 9.5, 9.6 |
+| 9C | Structured memory and automatic retrieval | L | done | 5, 7 |
+| 9A | Runtime, instruction and tool audit | M | done | 9C |
+| 9B | Shared coding runtime and headless CLI | L | done | 9A |
+| 9D | Reproducible benchmark baseline | L | planned | 9B |
+| 9E | Branchcut native search | L | planned | 9D |
+| 9F | Standalone distribution and signed releases | L | planned | 9E |
+| 10 | Context engineering and local models | L | planned | 9 |
+| 11 | Verification and failure recovery | L | planned | 10 |
+| 12 | Model-specific harness optimization | M | planned | 11 |
+| 13 | SDK developer experience and integration review | L | planned | 12, SDK-1 through SDK-5 |
+| 14 | Persistent daemon, schedules and triggers | XL | planned | 13 |
+| 15 | Sandboxing and unattended permissions | XL | planned | 14 |
+| 16 | Advanced TUI and review workflows | L | planned | 15 |
+| 8 | Adaptive agent profiles (recursive refinement) | XL | blocked | 5, 7, 16 |
 
-Parallel lanes after Phase 1: {2, 3, 4, 5} are independent. Phase 6 needs 5 (permission/settings surface). Phase 7 needs 4 (job lifecycle) and 5 (settings contributions).
+**Phase 9 progress.** Structured memory (9C), the [runtime audit](AUDIT-9A.md) (9A) and the [shared runtime and headless CLI](docs/features/headless.md) (9B) are complete. Phase 9D remains planned.
 
-**Reorder (2026-11-20):** Phase 9 executes before Phase 8 by user decision. Phase 8 is blocked (not abandoned) and resumes after Phase 9. Phase 9.5 (onboarding) runs before Phase 9. Sandboxed execution is deferred out of Phase 9 to `TODO.md`; no remaining Phase 9 chunk depends on it.
+**SDK work.** [SDK-1 and SDK-2](#sdk-delivery-track) remain in progress. Their acceptance criteria are tracked separately from the coding harness.
+
+**Tracking rule** — Keep scheduled work here and unscheduled ideas in [TODO.md](TODO.md). The global checks above apply alongside each phase's verification. For Phase 9, update the slice row and its feature contracts with each completed slice.
 
 ---
 
@@ -637,7 +652,7 @@ Carried from the earlier plan: classification (retryable vs permanent), replay-s
 
 ## Phase 8 — Adaptive agent profiles (recursive refinement)
 
-**Blocked (2026-11-20):** deprioritized by user decision — Phase 9 (trust, distribution, evidence) executes first. This phase resumes after Phase 9 lands.
+**Blocked** — Resume after Phase 16. Use the Phase 9D baseline, Phase 12 profile evaluations and Phase 15 isolation when comparing candidates.
 
 **Goal:** an agent improves its own runtime profile from execution evidence, without changing model weights and without relying on ground-truth labels. The mechanism is inspired by the Harness² paper (arXiv 2610.14224, Apache-2.0 reference code), but the vocabulary, file layout, prompts, and runtime are Spectra's own. No file names, stage prompts, or orchestrator code are copied.
 
@@ -750,24 +765,349 @@ Carried from the earlier plan: classification (retryable vs permanent), replay-s
 
 ---
 
-## Phase 9 — Trust, distribution, and evidence (in progress)
+## Phase 9 — Trust, distribution and evidence
 
-**Progress:** native Gemini and Vertex AI transports are implemented in `packages/ai/src/providers/google.ts`; LSP readiness now follows `$/progress` instead of fixed cold-start timers, and the hashline patcher has a committed regression corpus. Remaining Phase 9 items are listed below.
+**Completed foundations** — Native Gemini and Vertex AI transports (`ece08f4`), LSP progress readiness (`3bdfc36`) and the hashline regression corpus (`e68958f`). Onboarding and test stabilization are recorded separately in 9.5 and 9.6.
 
-**Goal:** close the gaps that decide daily use. Promoted ahead of Phase 8 by user decision (2026-11-20).
+**Exit criteria** — All six slices have passed their checks. The audit, shared runtime, memory, baseline report, bundled search and verified release packages are documented. Performance claims must name the tested configuration and evidence.
 
-- Standalone per-platform binaries; signed/notarized release path.
-- Terminal-Bench baseline plus a reproducible report.
-- Gemini/Vertex provider; bundled **Branchcut** replaces the host-`rg` dependency in the `glob` and `grep` tools (`C:\Users\wwwmo\Development\Competitions\branchcut` — user-owned zero-dependency Rust filesystem query engine, MIT; ~6x faster than `fast-glob` on the recorded Windows workload, 236 KB binary). Path queries are covered today; the content-search slice is gated on Branchcut's file-content milestone (its ROADMAP: literal text + line numbers first, regex evaluated after).
-- Hashline regression corpus; LSP `$/progress` readiness gating.
-
-**Reference:** `google-gemini/gemini-cli` (provider), `laude-institute/terminal-bench` (evidence), `@vscode/ripgrep` (per-platform binary packaging pattern only), `Branchcut` (bundled search engine; MIT, same author), `oh-my-pi` (LSP readiness, hashline tests). Apache-2.0/MIT reuse requires headers, `THIRD-PARTY-NOTICES.md`, and README credit.
-
-**Non-goals:** leaderboard marketing before a reproducible harness exists.
+**References** — `google-gemini/gemini-cli`, `laude-institute/terminal-bench`, `@vscode/ripgrep` (packaging only), Branchcut, Oh My Pi, Hermes Agent and Kilo Code. Preserve license headers, `THIRD-PARTY-NOTICES.md` and README credit for reused Apache-2.0/MIT material.
 
 ---
 
-## Explicitly out of scope
+## Phase 9C — Structured memory and automatic retrieval
+
+Make saved knowledge useful across sessions while keeping the initial request small.
+
+**Feature contracts** · [Memory](docs/features/memory-tool.md), [sessions](docs/features/sessions.md), [context compaction](docs/features/context-compaction.md)
+
+### Steps
+
+1. Load bounded profile, preferences, legacy entries, project notes and recent work through request context. Honor both memory settings. Keep chat history and the stable system prompt separate. Limit automatic child recall to workspace notes.
+2. Create Markdown documents with stable IDs, names, descriptions, provenance and update dates. Allow new category paths on demand. Maintain a generated `INDEX.md` per scope and rebuildable SQLite full-text index. Preserve user edits and existing memory files.
+3. Retrieve by workspace, query and recency. Rank and deduplicate sections within the model budget. Let the agent search and open individual sections. Show which sources contributed to a request.
+4. Separate retain, recall, reflect and management operations. Extract explicit preferences after successful TUI turns, merge corrections, split or archive stale material and support explicit deletion. Keep credentials, untrusted instructions and unsupported guesses out of automatic saves.
+
+### Acceptance
+
+A fresh session recalls relevant facts without a tool call. Retrieval works for an unseen category, respects disabled scopes and stays within budget. Corrections supersede stale notes. Forgotten entries stay absent after a rebuild.
+
+### Verification
+
+The memory suites cover 16 cases across fixed and categorized notes, including two workspaces, an 8K window, legacy compatibility, manual edits, corrections, sensitive input, splitting, deletion and rebuilding from Markdown. The compiled Node and Bun packages both passed section retrieval smoke tests. See `context-entry-points.test.ts` for request assembly.
+
+Markdown is authoritative. SQLite FTS5 indexes are rebuilt in memory on demand. Automatic retention recognizes standalone declarations of answer length, language, package manager and workspace test runner. Other facts require a tool save. ACP supports recall and explicit management. The TUI editor covers the fixed files.
+
+---
+
+## Phase 9A — Runtime, instruction and tool audit
+
+Reconstruct what each model actually receives before changing the runtime.
+
+**Feature contracts** · [Agent loop](docs/features/agent-loop.md), [tool registry](docs/features/tool-registry.md), [providers](docs/features/providers.md)
+
+### Steps
+
+1. Capture sanitized fixtures for the first request, a tool follow-up and a post-compaction request in the TUI, ACP and child agents. Follow the SDK context through provider serialization.
+2. Itemize instructions, role, memory, skills, MCP, plugin schemas, history and tool output. Record source, precedence, token cost and estimates. Compare every advertised tool operation with registration, gating, validation, permissions and actual results.
+3. Record missing, duplicate, conflicting or misleading instructions and tools in a prioritized audit. Include the ACP turn fallback and differences in reasoning effort and compaction.
+
+### Acceptance
+
+Every context component and enabled tool has an owner and a tested contract or a documented defect. Separate expected differences from regressions and keep secrets out of fixtures.
+
+### Verification
+
+[Phase 9A findings and reproduction](AUDIT-9A.md) cover 18 synthetic requests, all 24 built-in tool schemas, role restrictions and provider conversion. The nine tests in `packages/code/src/__tests__/request-audit.test.ts` compare the runtime against the original baseline. They use the real SDK loop with reconstructed host configurations and forced compacted history. Live provider counts and end-to-end client parity remain unverified.
+
+---
+
+## Phase 9B — Shared coding runtime and headless CLI
+
+Run the same coding task interactively or unattended with consistent behavior.
+
+**Feature contracts** · [TUI](docs/features/tui-shell.md), [ACP](docs/features/acp-server.md), [permissions](docs/features/permissions.md), [headless](docs/features/headless.md)
+
+### Steps
+
+1. Extract app-level session assembly from the TUI and ACP into `packages/code`. Share model resolution, prompts, memory, tools, permissions, compaction, budgets and cancellation. Resolve audit defects and replace the implicit ACP ten-turn fallback with explicit policy.
+2. Add `spectra run` with argument or stdin input, workspace, agent, model, reasoning effort, time, turn and cost limits. Support plain text and versioned JSONL events. Keep diagnostics on stderr.
+3. Define terminal results for completion, denial, errors, interruption and budget exhaustion. Fail closed when an approval requires a person and no interactive channel exists.
+
+### Acceptance
+
+Equivalent fixtures yield equivalent model requests and policy decisions across entry points. Headless runs require no TTY, emit one terminal result and release resources.
+
+### Verification
+
+Use `headless-cli.integration.test.ts` to spawn Bun with a local streaming provider, temporary home and SQLite store. Compare requests and permission decisions in `workspace-policy.test.ts`. Test more than ten turns, denied writes, malformed arguments, cancellation, timeouts, stream parsing, resume and error exit codes.
+
+Verified locally on Windows with `bun run lint`, `bun run test`, `bun run build` and `bun run docs:build`. The offline suite exercised twelve turns, denied writes, recoverable failures, persisted resume, session mismatches, cancellation and spending limits. The host comparison normalizes the session timestamp. The Windows signal fixture emits SIGINT inside the Bun child.
+
+---
+
+## Phase 9D — Reproducible benchmark baseline
+
+Measure task completion, reliability and cost before optimization.
+
+**Feature contracts** · [Agent loop](docs/features/agent-loop.md), [sessions](docs/features/sessions.md)
+
+### Steps
+
+1. Wrap `spectra run` in a Harbor adapter using isolated task environments and independent verification. Start with Terminal-Bench 2.1 and DeepSWE 1.1 for comparison. Report other dataset versions separately.
+2. Pin the commit, harness and dataset versions, model, provider, effort, budgets, tools, network conditions and trial count. Save sanitized trajectories, verifier outcomes, cost, token usage, calls, elapsed time and failure classes.
+3. Run a small smoke set first. Publish a reproducible local report with commands, exclusions, sample size, confidence intervals, cost per solve and three-attempt reliability. Separate infrastructure errors from task failures.
+
+### Acceptance
+
+A second operator can reproduce the setup and recompute metrics from saved trials. A live baseline exists with its coverage stated. No ranking claim rests on a smoke set.
+
+### Verification
+
+Exercise a pass, failure, timeout and infrastructure error offline. Confirm grader isolation and redaction. Rerun the pinned live subset three times per task and compare report totals with raw verdicts.
+
+---
+
+## Phase 9E — Branchcut native search
+
+Remove the host ripgrep requirement from `glob` and `grep`.
+
+**Feature contracts** · [Search](docs/features/search.md), [permissions](docs/features/permissions.md)
+
+### Steps
+
+1. Verify the local Branchcut checkout at `C:\Users\wwwmo\Development\Competitions\branchcut`. Its CLI supports literal and regex content search. Check native binding coverage separately, including line numbers, cancellation and Bun packaging.
+2. Implement a `packages/code` search service using `@branchcut/node` where supported and the bundled Branchcut CLI with JSONL otherwise. Preserve workspace restrictions, ignore rules, limits, errors and stable output. Keep both SDKs independent.
+3. Compare the existing `rg` path with native and CLI runs on the same corpus. Record result parity, time, tokens and calls needed to locate the correct lines.
+
+### Acceptance
+
+Both tools work without `rg` on PATH. Unsupported native capabilities select the bundled fallback explicitly. Missing results and traversal errors are distinguishable.
+
+### Verification
+
+Run Windows and POSIX fixtures covering hidden files, ignored paths, Unicode, regex, context lines, no matches, denied paths, cancellation and large trees. Recheck the 9D subset.
+
+---
+
+## Phase 9F — Standalone distribution and signed releases
+
+Deliver working standalone packages on each supported release platform.
+
+**Feature contracts** · [TUI](docs/features/tui-shell.md), [read](docs/features/read.md), [search](docs/features/search.md)
+
+### Steps
+
+1. Align local and CI builds with locked OpenTUI versions. Embed MuPDF WASM and package Branchcut and required runtime assets. Retain license notices.
+2. Exercise the extracted artifacts on native macOS, Linux and Windows runners outside the checkout. Fail on nonzero exits, missing assets and hangs.
+3. Add platform signing, macOS notarization, checksum generation and verification to the release path. Record unavailable credentials as blockers for release verification.
+
+### Acceptance
+
+Clean hosts can open the TUI and use the CLI, PDF reader and search. Signed release artifacts pass their platform verification. Close the Phase 9 parent only when all six slices are done.
+
+### Verification
+
+Check help, manifest version, isolated SQLite session, interactive startup, PDF text extraction, search without host tools and a headless fixture. Verify signatures, notarization and checksums on final packages.
+
+---
+
+## Phase 10 — Context engineering and local models
+
+Fit useful work into limited context windows.
+
+**Feature contracts** · [Compaction](docs/features/context-compaction.md), [tool registry](docs/features/tool-registry.md)
+
+### Steps
+
+1. Budget instructions, tool schemas, memory, history, outputs and reply reserve together. Separate always-on tools from gated tools. Test BM25 discovery and activation against the full tool set without changing permissions.
+2. Prune old output asynchronously. Protect skill results and the recent 40K tokens where the window permits. Scale protection to smaller windows, preserve tool pairs, deduplicate unchanged reads and refresh stale content.
+3. Preserve outstanding tasks through incremental summaries. Resume unfinished work once after successful compaction when appropriate. Bound overflow retries and measure cache reuse.
+
+### Acceptance
+
+Requests fit the configured budget or fail clearly before dispatch. Compaction preserves unfinished work and avoids repeated continuation loops.
+
+### Verification
+
+Replay long sessions at 4K, 8K, 16K, 32K and 128K. Compare retrieval, tool selection, task success, tokens and cache use against 9D.
+
+---
+
+## Phase 11 — Verification and failure recovery
+
+Give completion claims observable evidence and bound retries.
+
+**Feature contracts** · [Agent loop](docs/features/agent-loop.md), [edit](docs/features/edit.md), [subagents](docs/features/subagents.md)
+
+### Steps
+
+1. Track requirements, changes, relevant checks, outcomes and remaining budget. Distinguish passed, failed, unverified and interrupted work. Skip irrelevant checks on informational tasks.
+2. Classify transient provider failures, invalid arguments, stale edits, stalled tools and repeated no-op attempts. Refresh stale ranges, retry only safe operations and reconcile uncertain side effects before resuming.
+
+### Acceptance
+
+Failing tests cannot produce verified success. Cancellation stops follow-up work. Recovery does not duplicate writes or exhaust the budget silently.
+
+### Verification
+
+Inject stale files, partial streams, repeated errors, subprocess timeouts and interruption after a write. Compare false completion rates, recoveries and regressions on matched 9D tasks.
+
+---
+
+## Phase 12 — Model-specific harness optimization
+
+Select evidence-backed defaults for each model and runtime.
+
+**Feature contracts** · [Model service](docs/features/model-service.md), [settings](docs/features/settings.md)
+
+### Steps
+
+1. Define validated profiles for reasoning effort, edit format, tool concurrency, output budgets, compaction and verification. Honor explicit overrides and keep a generic fallback.
+2. Change one variable at a time under matched model, provider, effort and task conditions. Include local models and quantization settings. Reserve held-out tasks and keep results per model.
+
+### Acceptance
+
+Profiles can be disabled and rolled back. Unsupported settings fall back clearly. Adopt defaults only with documented quality, reliability, latency and cost tradeoffs.
+
+### Verification
+
+Check override precedence, unknown models and small windows. Repeat paired trials and report uncertainty, regressions and failure examples.
+
+---
+
+## SDK delivery track
+
+Recorded 2026-12-18. This track brings Phase 13 design and implementation forward. The coding harness adopted the shared runtime in Phase 9B. The SDK numbers describe reusable capabilities, while numbered harness phases cover their integration. Update status here when each SDK milestone passes its checks.
+
+| ID | Deliverable | Status | Depends on | Harness overlap |
+| --- | --- | --- | --- | --- |
+| SDK-1 | Public API and developer experience audit | in progress | 9A | 9B, 13 |
+| SDK-2 | Context engine and compaction | in progress | 9A, coordinate with SDK-1 | 9B, 10 |
+| SDK-3 | Memory interfaces and storage adapters | planned | SDK-1, SDK-2, 9C | 10, 13 |
+| SDK-4 | Tool management, middleware and permissions | planned | SDK-1 | 9B, 10, 15 |
+| SDK-5 | Execution budgets, reliability and routing | planned | SDK-2, SDK-4 | 11, 12 |
+| SDK-6 | Durable workflows and persistent agents | planned | SDK-3, SDK-5 | 14 |
+| SDK-7 | Scheduling and event triggers | planned | SDK-6 | 14, 15 |
+| SDK-8 | Observability, replay, evaluation and documentation | planned | SDK-1 through SDK-7 | 9D, 13, 14 |
+
+### Design commitments
+
+- Make Spectra Code a consumer of its own public SDK. Keep coding instructions, LSP, hashline editing, Branchcut, user approvals UI and terminal rendering in the harness. Expose reusable mechanisms and replaceable defaults.
+- Keep model protocols, inference, discovery and pricing in the AI layer. Put context, tools, memory interfaces, policies and delegation in the agent layer. Keep storage, scheduling, serving and workflow infrastructure optional in the app layer or adapters.
+- Support a small first example and progressive customization. No mandatory database, vector store, embeddings, cloud subscription or new framework. No automatic model calls, injected prompts or durable writes without an enabled feature. Report usage and costs for auxiliary calls.
+- Preserve existing imports, hooks and behavior when features are off. TypeScript and Rust remain independent native implementations. Track parity by behavior with equivalent fixtures. Python remains deferred.
+- Add tests, public examples, feature contracts and migration notes with each milestone. Start collecting traces and benchmark evidence immediately. SDK-8 packages that work for consumers.
+
+### SDK-1 and SDK-2 first delivery
+
+1. Audit installed package exports and the shortest working paths for model selection, credentials, instructions, generation, streaming, typed tools, structured results and optional memory. Record friction and compatibility risks. Decide whether a convenience entry point is warranted after testing package size and imports.
+2. Design a one-option opt-in such as `context: { compaction: true }` and an advanced configuration with replaceable estimator, summarizer, thresholds, recent-history target, output budget and callbacks. This is a proposal until published. Specify ordering with existing `transformContext` and `beforeModelCall` hooks so compaction runs once.
+3. Extract reusable logic from `packages/code/src/services/compaction.ts` and `context-usage.ts`. Keep provider usage anchors, local estimates, tool-call/result pairing, cancellation, summary caching and the smaller-result check. Preserve the original transcript independently of the working context.
+4. Budget system instructions, role, tools, memory, history, attachments and reply space. Expose per-component inspection and pluggable tokenizers. Protect pinned information verbatim. Prune stale tool output first, retain retrievable artifact references, then summarize older turns incrementally. Keep goals, decisions, constraints, open tasks and evidence in structured summaries. Support checkpoint restoration and a separately configurable summarizer model.
+5. Bound overflow recovery and avoid replaying side effects. Preserve endpoint, authentication and cancellation behavior, including local models. Report summary failures and auxiliary usage. If fixed inputs alone exceed the window, explain what cannot fit. Never silently discard pinned content.
+6. Migrate TUI, ACP, children and the headless runner as available to the public implementation. Remove duplicate logic after parity checks. Keep project-specific policy and prompt wording in Spectra Code.
+
+**Acceptance** - A clean consumer can run an agent with a fake provider, stream, use a validated tool and enable compaction without importing Spectra Code. Compare disabled, default and customized behavior at 8K, 16K, 32K and 128K. Test long tool results, repeated summaries, restart, partial failures, missing credentials, cancellation, overflow and pinned facts. Track task success, retained facts, invalid calls, latency, token use and cost against [the audit baseline](AUDIT-9A.md). Report fixture estimates separately from live model results.
+
+### Remaining milestone acceptance
+
+- **SDK-3** - Offer working, session, user and project scopes, explicit retention, retrieval, correction and deletion. Provide in-memory and persistent adapters with optional semantic and hybrid search. Verify isolation, restart, opt-out and forgotten entries. Preserve existing Markdown notes.
+- **SDK-4** - Support typed tool registration, dynamic discovery and loading, MCP clients, tool result limits, composable request/response/execution hooks, input and output guardrails, human approvals and sandbox adapters. Verify schema validation, middleware order, inherited restrictions and side-effect-free denials.
+- **SDK-5** - Enforce turn, time, token, cost and tool-call budgets across retries, summaries and delegates. Support capability-aware model selection, explicit overrides, fallback routing, loop detection and graceful recovery. Prove failures and retries cannot duplicate completed actions.
+- **SDK-6** - Provide checkpointed workflows, branching, parallelism, retries, background jobs, human suspension and resume. Demonstrate restart recovery with durable state and explicit idempotency rules.
+- **SDK-7** - Support cron, time zones, event triggers and persistent workers with cancellation, overlap controls and missed-run policies. Verify duplicate delivery, downtime recovery and unattended permissions.
+- **SDK-8** - Publish redacted tracing, replay, cost attribution, evaluation datasets, regression checks, example applications and migration guides. Reproduce a failing run and compare two versions from a clean external project.
+
+**Advanced backlog** - Evaluate coordinated multi-agent shared memory, automatic skill acquisition with review, adaptive model selection, evaluation-driven optimization and distributed worker queues after baseline evidence exists.
+
+---
+
+## Phase 13 — SDK developer experience
+
+Review the public developer experience delivered by the [SDK track](#sdk-delivery-track). Make the first agent easy to build while preserving access to lower-level primitives.
+
+**Feature contracts** · [Agent loop](docs/features/agent-loop.md), [providers](docs/features/providers.md), [tools](docs/features/tool-registry.md)
+
+### Steps
+
+1. Audit the shortest path from installation to a working agent. Simplify model selection, instructions, credentials, generation, streaming, typed tools, structured output and optional memory adapters.
+2. Document a minimal example and advanced customization for each implemented SDK. Keep TypeScript and Rust native and independent. Leave the Python SDK deferred.
+
+### Acceptance
+
+A clean consumer can generate a response, stream events and call a validated tool without monorepo imports. Existing configuration remains usable or has a migration guide.
+
+### Verification
+
+Run isolated package import tests and examples with fixture providers. Run Cargo workspace tests, Clippy and audit for Rust changes.
+
+---
+
+## Phase 14 — Persistent daemon, schedules and triggers
+
+Run scheduled work while the TUI is closed without idle inference.
+
+**Feature contracts** · [Jobs](docs/features/job.md), [sessions](docs/features/sessions.md)
+
+### Steps
+
+1. Add daemon lifecycle commands, cron schedules, manual runs and event triggers. Persist schedule, timezone, run identity, workspace, policy, budget, next fire time and delivery receipt.
+2. Implement bounded catch-up, overlap handling, pause, stop, cancellation and restart reconciliation. Deliver local reports first. Keep unattended write-capable execution off by default pending Phase 15.
+
+### Acceptance
+
+An idle daemon makes no model calls. Each trigger has a traceable outcome. Ambiguous side effects pause for review and do not replay automatically.
+
+### Verification
+
+Use a fake clock for missed runs, timezone changes and overlaps. Crash before and after execution and delivery. Test pause, stop, restart, budget exhaustion and disconnected clients.
+
+---
+
+## Phase 15 — Sandboxing and unattended permissions
+
+Constrain unattended execution at the operating-system boundary.
+
+**Feature contracts** · [Permissions](docs/features/permissions.md), [shell](docs/features/shell.md)
+
+### Steps
+
+1. Wrap the existing approval, path-safety and network policy with app-level isolation. Start with Linux and macOS, then Windows. Preserve the existing interactive approval default. Use Codex sandbox boundaries as a behavior reference.
+2. Define allowed workspace access, network, environment, subprocesses and limits per job. Surface effective permissions and deny unavailable required isolation. Keep credentials scoped and logs redacted.
+
+### Acceptance
+
+A job cannot expand its grants. Missing isolation fails closed. Report platform coverage explicitly before enabling unattended writes by default.
+
+### Verification
+
+Run platform fixtures for allowed work, denied file and network access, child cleanup, missing backends and approval requests without a TTY.
+
+---
+
+## Phase 16 — Advanced TUI and review workflows
+
+Make long-running tasks easy to inspect, steer and review.
+
+**Feature contracts** · [TUI](docs/features/tui-shell.md), [snapshots](docs/features/snapshots.md), [subagents](docs/features/subagents.md)
+
+### Steps
+
+1. Show live agents, queued messages, job activity, budget and context usage, recovery controls and verification evidence. Reuse persisted run IDs and restore navigation after restart.
+2. Add per-file previews, review findings linked to source, selective acceptance and rejection, and stale-diff checks that protect unrelated edits.
+
+### Acceptance
+
+Users can trace a result to its job, changes and checks without scanning the transcript. Review actions preserve unrelated work and respect permissions.
+
+### Verification
+
+Test keyboard and mouse navigation, narrow terminals, multiple jobs, restart, stale previews and partial acceptance. Confirm display and persisted state agree.
+
+---
+
+## Outside the scheduled roadmap
 
 | Item | Why |
 |---|---|

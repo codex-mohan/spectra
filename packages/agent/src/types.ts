@@ -36,6 +36,8 @@ export interface AgentTool<TDetails = unknown> {
 }
 
 export interface ToolResult<TDetails = unknown> {
+	/** A policy decision, distinct from an ordinary execution error. */
+	denied?: boolean;
 	content: (TextContent | ImageContent)[];
 	details?: TDetails;
 	isError?: boolean;
@@ -138,6 +140,8 @@ export interface RetryDecision {
 export interface AgentRuntimeConfig {
 	model: Model | string;
 	systemPrompt?: string;
+	/** Alias for systemPrompt. Explicit systemPrompt wins. */
+	instructions?: string;
 	tools?: readonly AgentTool[];
 	maxTurns?: number;
 	toolExecution?: ToolExecutionMode;
@@ -177,16 +181,21 @@ export interface SafetyConfig {
 }
 
 export interface AgentConfig {
+	context?: { compaction?: boolean | import('./compaction.js').CompactionOptions };
+	/** Opt in to request-only recall. True uses a private in-memory store. */
+	memory?: boolean | import('./memory.js').AgentMemoryOptions;
 	sessionId?: string;
 	model: Model | string;
 	systemPrompt?: string;
+	/** Alias for systemPrompt. Explicit systemPrompt wins. */
+	instructions?: string;
 	tools?: readonly AgentTool[];
 	maxTurns?: number;
 	toolExecution?: ToolExecutionMode;
 	beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
 	transformContext?: (messages: Message[], signal?: AbortSignal) => Promise<Message[]>;
-	beforeModelCall?: (context: BeforeModelCallContext, signal?: AbortSignal) => Promise<BeforeModelCallResult | undefined>;
+	beforeModelCall?: (context: BeforeModelCallContext, signal?: AbortSignal) => Promise<BeforeModelCallResult | void>;
 	convertToLlm?: (messages: Message[]) => Message[] | Promise<Message[]>;
 	getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 	streamOptions?: StreamOptions;

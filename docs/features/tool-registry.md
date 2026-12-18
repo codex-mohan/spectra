@@ -43,11 +43,14 @@
 
 ## Flow
 
+`assembleWorkspaceTools` discovers built-ins, plugin tools, MCP tools, custom tools and skills for the three coding hosts. It keeps the first tool per name, filters memory and interactive tools, then applies the selected role.
+
+
 1. `spectraToolToAgentTool(tool, security)` calls `defineTool()`; without a `SecurityManager` the raw `execute` is used unchanged (`tools/index.ts:191-208`).
 2. At call time the wrapper records the call with the doom-loop detector. At the configured threshold it either returns the loop message (default) or — with `security.doomLoop.ask: true` — asks for approval, then clears the identical-call count.
 3. `security.extractToolPatterns(name, args)` derives tool and path patterns from the arguments.
-4. Tools in `SKIP_PERMISSION_CHECK` (`todo`, `memory`, `propose_skill`, `task`, `ask`, `web_fetch`) bypass the permission prompt because they touch no filesystem, shell, network, or external resource (`tools/index.ts:60`).
-5. File tools (`read`, `write`, `edit`, `grep`, `glob`, `bash`, `shell`) first request `external_directory` for each external path, then request the tool permission when no path pattern exists.
+4. The wrapper classifies the operation as read, write, network or execution. The browser implementation checks host permission on open. Read-only roles expose restricted operation enums and enforce the same restrictions at execution.
+5. File tools check external directories, configured permissions and path safety relative to the session root. Relative shell workdirs resolve from that root.
 6. Every path pattern is checked by `security.checkPath()`; write-capable tools then pass the write guard (`tracker.checkWrite`).
 7. `web_fetch` URLs pass through the SSRF guard before execution.
 8. The underlying tool executes; the result is recorded with the doom loop, and `edit`/`patch` successes and failures feed the patch-spiral detector.
@@ -66,8 +69,8 @@
 - Path safety and external-directory rules are enforced before execution, not by each tool.
 - Capabilities default to `{ reads: false, writes: false }`; a tool that declares neither skips both the write guard and read/write tracking, so capabilities are security-relevant metadata.
 - MCP tools receive only the `mcp` permission check; they are not path-checked, write-guarded, or SSRF-checked.
-- `createAllToolsWithMcp()`/`createAllToolsWithExtensions()` produce unwrapped tools; callers must supply their own gating.
-- `SKIP_PERMISSION_CHECK` is a name-based allowlist; a new tool reusing one of those names bypasses the prompt.
+- The low-level `createAllToolsWithMcp()` helper is unwrapped. The ACP extensions factory applies a workspace security manager to built-ins and explicit gates to MCP and custom calls.
+- Built-ins have priority on name collisions. An explicit empty role allowlist exposes no tools. Plan and Explore keep safe lookup operations. Debug also supports shell diagnostics. Shell approval rules remain necessary because shell commands can change state.
 
 ## Errors
 
@@ -88,7 +91,7 @@
 - `filterToolsByDefinition` treats an empty `tools` array as "no allowlist" rather than "no tools".
 - Permission checks run once per call, before execution; the tools themselves do not re-check mid-run.
 - An unanswered permission request is rejected after a fixed 120-second timeout (`security/index.ts:339-344`).
-- Custom tools loaded by `createAllToolsWithExtensions()` are not wrapped with permission, write-guard, or tracking checks.
+- Custom tools loaded by `createAllToolsWithExtensions()` require permission before execution. Their internal filesystem operations remain outside built-in read and write tracking.
 - `getToolStats()` omits custom tools and `todo`/`task`, so its total is not the full session tool count.
 
 ## Tests

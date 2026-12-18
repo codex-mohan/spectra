@@ -322,3 +322,35 @@ describe('tool return values', () => {
 		expect(result.details).toEqual({ ok: true });
 	});
 });
+
+it('accepts instructions, retains systemPrompt precedence and keeps both out of history', async () => {
+	const prompts: Array<string | undefined> = [];
+	registerProvider({ name: provider, stream(_, context) {
+		prompts.push(context.systemPrompt);
+		return completed(message('ok'));
+	} });
+	const model = provider + '/m1';
+	const agent = new Agent({ model, instructions: 'first' });
+	await agent.generate('hello');
+	agent.configure({ model, instructions: 'other', systemPrompt: 'second' });
+	await agent.generate('again');
+	expect(prompts).toEqual(['first', 'second']);
+	expect(agent.messages.map(m => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
+});
+
+it('compacts after transforms and keeps the full transcript', async () => {
+	const order: string[] = [];
+	registerProvider({ name: provider, stream: () => completed(message('ok')) });
+	const agent = new Agent({
+		model: provider + '/m1',
+		transformContext: async history => { order.push('transform'); return history; },
+		context: { compaction: { contextWindow: 8192, keepRecentTokens: 1,
+			summarize: () => { order.push('summary'); return 'prior decision'; } } },
+		beforeModelCall: async context => { order.push(JSON.stringify(context).includes('prior decision') ? 'hook' : 'missing'); },
+	});
+	const original = 'x'.repeat(40000);
+	agent.restoreHistory([{ role: 'user', content: original, timestamp: 1 }]);
+	await agent.generate('continue');
+	expect(order).toEqual(['transform', 'summary', 'hook']);
+	expect(agent.messages[0].content).toBe(original);
+});

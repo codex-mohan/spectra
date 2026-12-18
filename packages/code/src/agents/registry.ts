@@ -3,6 +3,10 @@ import type { SafetyConfig } from '../services/config.js';
 
 export interface AgentRegistryConfig {
 	model: Model;
+	cwd?: string;
+	catalog?: import('./types.js').AgentCatalog;
+	parentRoles?: import('./types.js').AgentDefinition[];
+	thinkingEffort?: string;
 	getApiKey?: (provider: string) => Promise<string | undefined> | string | undefined;
 	safety?: SafetyConfig;
 }

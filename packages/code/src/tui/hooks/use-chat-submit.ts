@@ -1,3 +1,4 @@
+import { retainPreference } from '../../services/memory-retention.js';
 import { useRef, useCallback, useMemo } from 'react';
 import type { ChatMessage, ContentBlock, TodoState } from '../types.js';
 import type { Message, AssistantMessage, FileContent, TextContent } from '@mohanscodex/spectra-ai';
@@ -740,6 +741,14 @@ Return ONLY the title text, nothing else.`;
 					if (ev.type === 'agent_end') {
 						void browserManager.freezeSession(runSessionId);
 						const errMsg = agent.errorMessage;
+						const last = ev.messages.at(-1);
+						if (!errMsg && !attachments.length && last?.role === 'assistant' && last.stopReason === 'stop') {
+							try {
+								retainPreference(sess?.directory || process.cwd(), trimmed);
+							} catch {
+								// Local memory errors must not turn a completed response into a failure.
+							}
+						}
 						void pluginHost.runTurnEnd(runSessionId, errMsg);
 						if (errMsg) {
 							sessionState.setStatusIn(runSessionId, 'Error');

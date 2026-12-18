@@ -54,6 +54,7 @@ const CORE_SERVICES: Record<string, true> = {
 };
 
 export interface PluginHostOptions {
+	publishSettings?: boolean;
 	activationTimeoutMs?: number;
 	hookTimeoutMs?: number;
 }
@@ -101,7 +102,7 @@ export class PluginHost {
 	private cwd = process.cwd();
 	private active = false;
 
-	constructor(options: PluginHostOptions = {}) {
+	constructor(private readonly options: PluginHostOptions = {}) {
 		this.activationTimeoutMs = options.activationTimeoutMs ?? ACTIVATION_TIMEOUT_MS;
 		this.hooks = new HookBus({ handlerTimeoutMs: options.hookTimeoutMs ?? HOOK_TIMEOUT_MS });
 		this.services.set('spectra.tools', { register: (tool: SpectraTool, pluginId?: string) => this.registerTool(pluginId ?? 'unknown', tool) });
@@ -440,7 +441,7 @@ export class PluginHost {
 	}
 
 	private refreshSettings(): void {
-		setExternalSettings([...this.records.values()].flatMap((record) => record.settings));
+		if (this.options.publishSettings !== false) setExternalSettings([...this.records.values()].flatMap((record) => record.settings));
 	}
 
 	async shutdown(): Promise<void> {
@@ -448,7 +449,7 @@ export class PluginHost {
 		this.records.clear();
 		this.active = false;
 		this.initialized = null;
-		setExternalSettings([]);
+		if (this.options.publishSettings !== false) setExternalSettings([]);
 	}
 
 	async reloadAll(): Promise<void> {
@@ -561,3 +562,22 @@ export const CORE_SERVICE_KEYS = {
 	hooks: defineService<unknown>('spectra.hooks', 'Hook bus'),
 	sessions: defineService<unknown>('spectra.sessions', 'Session service'),
 };
+
+const workspaceHosts = new Map<string, PluginHost>();
+
+export function workspacePluginHost(cwd: string): PluginHost {
+	const root = resolve(cwd);
+	if (root === resolve(process.cwd())) return pluginHost;
+	let host = workspaceHosts.get(root);
+	if (!host) {
+		host = new PluginHost({ publishSettings: false });
+		workspaceHosts.set(root, host);
+	}
+	return host;
+}
+
+export async function shutdownWorkspacePlugins() {
+	const hosts = [...workspaceHosts.values()];
+	workspaceHosts.clear();
+	await Promise.allSettled([...hosts, pluginHost].map(host => host.shutdown()));
+}

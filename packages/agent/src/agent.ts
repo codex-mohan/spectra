@@ -1,3 +1,5 @@
+import { createAgentCompaction, estimateTokens } from './compaction.js';
+import { AgentMemory } from './memory.js';
 import type {
 	Model,
 	StreamOptions,
@@ -246,6 +248,9 @@ export class Agent {
 	private toolExecution: ToolExecutionMode;
 	private beforeToolCallHook?: AgentConfig['beforeToolCall'];
 	private afterToolCallHook?: AgentConfig['afterToolCall'];
+	private readonly contextOptions?: AgentConfig['context'];
+	readonly memory?: AgentMemory;
+	private compact?: AgentConfig['transformContext'];
 	private transformContextFn?: AgentConfig['transformContext'];
 	private beforeModelCallHook?: AgentConfig['beforeModelCall'];
 	private getApiKeyFn?: AgentConfig['getApiKey'];
@@ -268,11 +273,13 @@ export class Agent {
 
 	constructor(config: AgentConfig) {
 		this.model = resolveModel(config.model, { validateProvider: false });
-		this.systemPrompt = config.systemPrompt;
+		this.systemPrompt = config.systemPrompt ?? config.instructions;
 		this.maxTurns = config.maxTurns;
 		this.toolExecution = config.toolExecution ?? 'parallel';
 		this.beforeToolCallHook = config.beforeToolCall;
 		this.afterToolCallHook = config.afterToolCall;
+		this.contextOptions = config.context;
+		if (config.memory) this.memory = new AgentMemory(config.memory === true ? {} : config.memory);
 		this.transformContextFn = config.transformContext;
 		this.beforeModelCallHook = config.beforeModelCall;
 		this.getApiKeyFn = config.getApiKey;
@@ -293,6 +300,7 @@ export class Agent {
 	}
 
 	restoreHistory(messages: Message[]): void {
+		this.compact = undefined;
 		this._messages = [...messages];
 	}
 	get isStreaming(): boolean {
@@ -316,6 +324,7 @@ export class Agent {
 	}
 
 	configure(config: AgentRuntimeConfig): void {
+		this.compact = undefined;
 		if (this._isStreaming) {
 			throw new Error('Cannot configure an agent while it is processing a prompt');
 		}
@@ -356,6 +365,7 @@ export class Agent {
 	}
 
 	reset(): void {
+		this.compact = undefined;
 		this._messages = [];
 		this._isStreaming = false;
 		this._streamingMessage = undefined;
@@ -393,14 +403,10 @@ export class Agent {
 		this.abortController = new AbortController();
 		this.pauseRequested = false;
 
-		// Link external signal — aborting it aborts this agent
-		if (options?.signal) {
-			if (options.signal.aborted) {
-				this.abortController.abort();
-			} else {
-				options.signal.addEventListener('abort', () => this.abortController?.abort(), { once: true });
-			}
-		}
+		const controller = this.abortController;
+		const cancel = () => controller.abort();
+		if (options?.signal?.aborted) cancel();
+		else options?.signal?.addEventListener('abort', cancel, { once: true });
 		this._isStreaming = true;
 		this._errorMessage = undefined;
 		this._runMaxTurns = options?.maxTurns;
@@ -436,13 +442,13 @@ export class Agent {
 				this._runStreamOptions = undefined;
 			});
 
-		// Yield events to consumer as they arrive during streaming
-		for await (const event of agentStream) {
-			yield event;
+		try {
+			for await (const event of agentStream) yield event;
+		} finally {
+			options?.signal?.removeEventListener('abort', cancel);
+			if (this._isStreaming) controller.abort();
+			await runPromise;
 		}
-
-		// Ensure runLoop has fully completed
-		await runPromise;
 	}
 
 	/**
@@ -604,6 +610,24 @@ export class Agent {
 				}
 			}
 
+			const compaction = this.contextOptions?.compaction;
+			if (compaction) {
+				const count = compaction === true ? estimateTokens : compaction.countTokens ?? estimateTokens;
+				this.compact ??= createAgentCompaction(compaction, () => this.model,
+					async provider => (await this.getApiKeyFn?.(provider))
+						?? (provider === this.model.provider ? this.streamOptions?.apiKey : undefined),
+					() => {
+						const { systemPrompt, tools, contextMessages } = this.buildContext([]);
+						return count(systemPrompt ?? '') + (tools ? count(JSON.stringify(tools)) : 0)
+							+ (contextMessages?.length ? count(JSON.stringify(contextMessages)) : 0);
+					});
+				ctxMessages = await this.compact(ctxMessages, this.abortController!.signal);
+				if (this.abortController?.signal.aborted) break;
+			}
+			if (this.memory) {
+				ctxMessages = await this.memory.prepare(ctxMessages, this.model.contextWindow, this.abortController!.signal);
+				if (this.abortController?.signal.aborted) break;
+			}
 			let context = this.buildContext(ctxMessages);
 			if (this.beforeModelCallHook) {
 				const beforeHash = hashValue(context);
@@ -658,6 +682,7 @@ export class Agent {
 				await emit({ type: 'agent_end', messages: this._messages });
 				return;
 			}
+			if (this.abortController?.signal.aborted) break;
 			const toolCalls = assistantMessage.content.filter((c): c is ToolCall => c.type === 'toolCall');
 
 			if (toolCalls.length === 0) {
@@ -1279,7 +1304,7 @@ export class Agent {
 			tools.set(tool.name, tool);
 		}
 		this.model = resolveModel(config.model, { validateProvider: false });
-		this.systemPrompt = config.systemPrompt;
+		this.systemPrompt = config.systemPrompt ?? config.instructions;
 		this.maxTurns = config.maxTurns;
 		this.toolExecution = config.toolExecution ?? 'parallel';
 		this.streamOptions = config.streamOptions;

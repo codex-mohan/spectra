@@ -44,12 +44,15 @@ export async function runSubagent(config: SubagentConfig, prompt: string): Promi
 
 	const child = new Agent({
 		model,
-		systemPrompt: config.systemPrompt,
+		sessionId: config.sessionId,
+		safety: config.safety,
+		systemPrompt: config.systemPrompt ?? config.instructions,
 		tools: config.tools,
 		maxTurns: budget?.maxTurns ?? config.maxTurns,
 		toolExecution: config.toolExecution,
 		beforeToolCall: config.beforeToolCall,
 		afterToolCall: config.afterToolCall,
+		context: config.context,
 		transformContext: config.transformContext,
 		beforeModelCall: config.beforeModelCall,
 		getApiKey: config.getApiKey,

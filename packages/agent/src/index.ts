@@ -52,3 +52,7 @@ export type {
 } from './types.js';
 export type { SubagentConfig, SubagentResult, SubagentBudget } from './subagent.js';
 export type { AssistantMessageEvent } from '@mohanscodex/spectra-ai';
+export * from './compaction.js';
+export * from './memory.js';
+export * from './tool-policy.js';
+export * from './limits.js';

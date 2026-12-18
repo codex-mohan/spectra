@@ -162,6 +162,7 @@ export interface ProjectReferenceConfig {
 }
 
 export interface MemoryConfig {
+	autoCapture?: boolean;
 	enabled?: boolean;
 	projectScope?: boolean;
 }

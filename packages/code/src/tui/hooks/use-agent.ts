@@ -1,12 +1,13 @@
+import { assembleCodingAgentConfig, resolveCodingModel } from '../../runtime/assembly.js';
+import { prepareRecall } from '../../services/memory-context.js';
 import { useRef, useCallback } from 'react';
 import type { SecurityManager, SecurityConfigSource } from '../../security/index.js';
 import type { CustomProviderConfig } from '../../services/config.js';
 import { loadConfig, saveConfig } from '../../services/config.js';
 import { getAuthKey, lookupContextWindow } from '../utils/model-config.js';
 import { read as readCredential } from '../../services/auth-store.js';
-import { resolveProviderHeaders } from '../../services/model-service.js';
 import { showToast } from '../components/toast.js';
-import { filterToolsByAgent, getAgentDefinition } from '../../agents/index.js';
+import { getAgentDefinition, loadAgentCatalog } from '../../agents/index.js';
 import type { AgentRegistryConfig } from '../../agents/registry.js';
 import { createSecurityManager } from '../../security/index.js';
 import type { PermissionRequest, PermissionConfig, SecurityConfig } from '../../security/types.js';
@@ -15,12 +16,13 @@ import type { SessionStore } from '../../services/session-store.js';
 import { initProviders } from '@mohanscodex/spectra-ai';
 import type { AssistantMessage, Context, Message, ContextMessage } from '@mohanscodex/spectra-ai';
 import { Agent } from '@mohanscodex/spectra-agent';
+import { createCodingSession } from '../../runtime/session.js';
 import type { AgentTool, BeforeModelCallContext } from '@mohanscodex/spectra-agent';
-import { createAllToolsWithSecurity, discoverAndCreateSkillTools } from '../../tools/index.js';
+import { assembleWorkspaceTools } from '../../tools/index.js';
 import { browserManager } from '../../browser/manager.js';
 import { pluginHost } from '../../plugins/host.js';
 import type { AskHandler } from '../../tools/ask.js';
-import { buildContextMessages, loadContext } from '../../services/context.js';
+import { loadContext } from '../../services/context.js';
 import {
 	completeContextSnapshot,
 	createPreparedContextSnapshot,
@@ -40,7 +42,7 @@ import type { CompactionModelInfo } from '../../services/compaction.js';
 interface UseAgentDeps {
 	securityRef: React.MutableRefObject<SecurityManager | null>;
 	securityConfig: { permission?: PermissionConfig; security?: SecurityConfig; approvalMode?: 'always-ask' | 'write' | 'yolo'; approval?: Record<string, 'allow' | 'deny' | 'prompt'>; source?: () => SecurityConfigSource };
-	enqueuePermission: (req: PermissionRequest) => void;
+	enqueuePermission: (req: PermissionRequest, manager?: SecurityManager) => void;
 	sessionStore: React.MutableRefObject<SessionStore>;
 	sessionId: React.MutableRefObject<string | null>;
 	requestAsk: AskHandler;
@@ -64,16 +66,24 @@ export function useAgent(deps: UseAgentDeps) {
 	const preparedContextRef = useRef(new Map<string, PreparedContextSnapshot>());
 	const contextUsageRef = useRef(new Map<string, ContextUsageSnapshot>());
 
+	const managers = useRef(new Map<string, SecurityManager>());
 	const initSecurityManager = useCallback(
-		(cwd: string) => {
-			if (securityRef.current) return securityRef.current;
+		(cwd: string, sid: string) => {
+			const existingManager = managers.current.get(sid);
+			if (existingManager?.cwd === cwd) {
+				securityRef.current = existingManager;
+				return existingManager;
+			}
 
 			const manager = createSecurityManager({
 				config: securityConfig.permission,
-				security: securityConfig.security,
+				security: cwd === process.cwd() ? securityConfig.security : loadConfig(cwd).security,
 				approvalMode: securityConfig.approvalMode,
 				approval: securityConfig.approval,
-				source: securityConfig.source,
+				source: cwd === process.cwd() ? securityConfig.source : () => {
+				const live = loadConfig(cwd);
+				return { permission: live.permission, permissions: live.permissions, approvalMode: live.tools?.approvalMode, approval: live.tools?.approval };
+			},
 				cwd,
 				onWarning: (message) => showToast(message, 'warn'),
 				onPersist: (rules) => {
@@ -97,8 +107,9 @@ export function useAgent(deps: UseAgentDeps) {
 				},
 			});
 			manager.setListener((req) => {
-				enqueuePermission(req);
+				enqueuePermission(req, manager);
 			});
+			managers.current.set(sid, manager);
 			securityRef.current = manager;
 			return manager;
 		},
@@ -118,44 +129,24 @@ export function useAgent(deps: UseAgentDeps) {
 		) => {
 			const customCfg = sCustomProviders[sProvider];
 			const cred = readCredential(sProvider);
-			let resolvedBaseUrl = customCfg?.baseUrl;
-			if (!customCfg && sProvider === 'snowflake-cortex' && cred?.type === 'oauth' && cred.accountId) {
-				resolvedBaseUrl = `https://${cred.accountId}.snowflakecomputing.com/api/v2/cortex/v1`;
-			}
-			const resolvedHeaders = resolveProviderHeaders(sProvider, cred, customCfg?.headers, sid);
-
-			const def = getAgentDefinition(sAgent);
-			const manager = initSecurityManager(process.cwd());
-
-			const agentConfig: AgentRegistryConfig = {
-				model: {
-					id: sModel,
-					name: sModel,
-					provider: sProvider,
-					api: sProvider,
-					baseUrl: resolvedBaseUrl,
-					headers: resolvedHeaders,
-				},
-				getApiKey: (p: string) => getAuthKey(p),
-				safety: loadConfig(process.cwd()).safety,
-			};
-
-			const allTools = createAllToolsWithSecurity(manager, agentConfig, sessionStore.current, sid, requestAsk);
-
-			let skillTools: AgentTool[] = [];
-			let skillCount = 0;
-			try {
-				const { skills, tools } = await discoverAndCreateSkillTools();
-				skillTools = tools;
-				skillCount = skills.size;
-			} catch {}
-
-			const agentTools = def ? filterToolsByAgent([...allTools, ...skillTools], sAgent) : [...allTools, ...skillTools];
-
 			const sessionEntry = sessionStore.current?.get(sid);
 			const sessionCwd = sessionEntry?.directory || process.cwd();
 			const sessionStartedAt = sessionEntry?.created ? new Date(sessionEntry.created) : undefined;
 			const config = loadConfig(sessionCwd);
+			const contextWindow = customCfg?.models?.[sModel]?.contextWindow ?? lookupContextWindow(sModel, sProvider);
+			const catalog = await loadAgentCatalog(sessionCwd);
+			const def = getAgentDefinition(sAgent, catalog);
+			if (!def) throw new Error('Unknown agent: ' + sAgent);
+			const manager = initSecurityManager(sessionCwd, sid);
+			const effort = sThinkingEffort ?? (def.thinkingLevel === 'off' ? 'none' : def.thinkingLevel);
+			const model = resolveCodingModel(sProvider, sModel, customCfg, sid, effort, cred);
+			const agentConfig: AgentRegistryConfig = {
+				catalog, cwd: sessionCwd, parentRoles: [def], thinkingEffort: effort, model,
+				getApiKey: (p: string) => getAuthKey(p),
+				safety: config.safety,
+			};
+
+			const pool = await assembleWorkspaceTools(manager, { ...agentConfig, cwd: sessionCwd }, sAgent, sessionStore.current, sid, requestAsk);
 			const context = loadContext(sessionCwd, {
 				model: sModel,
 				provider: sProvider,
@@ -163,15 +154,13 @@ export function useAgent(deps: UseAgentDeps) {
 				references: config.references,
 			});
 
-			const skillsHint = skillCount > 0
-				? `\n\nSkills are available. Use the find_skills tool to discover skills by topic or task, then use the skill tool to load a specific skill's instructions.`
-				: '';
-			const systemPrompt = [context.systemPrompt + skillsHint].filter(Boolean).join('\n\n');
-			const contextMessages = buildContextMessages(def?.prompt);
-			const contextWindow = customCfg?.models?.[sModel]?.contextWindow ?? lookupContextWindow(sModel, sProvider);
+			const sharedRuntime = assembleCodingAgentConfig({ context, tools: pool, contextWindow, provider: sProvider, rolePrompt: def.prompt,
+				model: agentConfig.model, cwd: sessionCwd, memory: config.memory, getApiKey: p => getAuthKey(p),
+				safety: config.safety, thinkingEffort: effort, maxTurns: def.maxTurns });
+			const { skillsHint, baseSystemPrompt } = sharedRuntime;
 			const sessionKey = `${sid}:session`;
 			const attribution: ContextAttribution = {
-				baseSystemPrompt: context.sections.baseSystemPrompt,
+				baseSystemPrompt,
 				systemContext: [
 					context.sections.environment,
 					context.sections.projectReferences,
@@ -181,44 +170,8 @@ export function useAgent(deps: UseAgentDeps) {
 				fingerprint: context.fingerprint,
 			};
 			contextAttributionRef.current.set(sessionKey, attribution);
-			const preparedTools = agentTools.map((tool) => ({
-				name: tool.name,
-				description: tool.description,
-				parameters: tool.parameters,
-			}));
-			const initialSnapshot = createPreparedContextSnapshot({
-				context: { systemPrompt, messages: [], tools: preparedTools, contextMessages },
-				attribution,
-				modelId: sModel,
-				providerId: sProvider,
-				contextWindow,
-			});
-			compactionModelsRef.current.set(sessionKey, {
-				model: sModel,
-				provider: sProvider,
-				contextWindow,
-				headers: resolvedHeaders,
-				nonMessageTokens: initialSnapshot.nonMessageTokens,
-			});
-
-			const model = {
-				id: sModel,
-				name: sModel,
-				provider: sProvider,
-				api: sProvider,
-				baseUrl: resolvedBaseUrl,
-				headers: resolvedHeaders,
-			};
-
-			return {
-				model,
-				systemPrompt,
-				tools: agentTools,
-				maxTurns: def?.maxTurns,
-				contextMessages,
-				safety: loadConfig(sessionStore.current?.get(sid)?.directory || process.cwd()).safety,
-				streamOptions: sThinkingEffort ? { thinkingEffort: sThinkingEffort } : undefined,
-			};
+			compactionModelsRef.current.set(sessionKey, sharedRuntime.compactionModel);
+			return sharedRuntime;
 		},
 		[initSecurityManager, requestAsk, sessionStore],
 	);
@@ -322,9 +275,8 @@ export function useAgent(deps: UseAgentDeps) {
 				if (!attribution || !modelInfo) return undefined;
 				const preparedContext: Context = {
 					systemPrompt: prepared.systemPrompt,
-					messages: [...prepared.messages],
 					tools: [...prepared.tools],
-					contextMessages: prepared.contextMessages,
+					...prepareRecall(prepared, sessionStore.current.get(sessionId)?.directory || process.cwd(), modelInfo.contextWindow),
 				};
 				const snapshot = createPreparedContextSnapshot({
 					context: preparedContext,
@@ -334,14 +286,10 @@ export function useAgent(deps: UseAgentDeps) {
 					contextWindow: modelInfo.contextWindow,
 				});
 				preparedContextRef.current.set(sessionKey, snapshot);
-				compactionModelsRef.current.set(sessionKey, {
-					...modelInfo,
-					nonMessageTokens: snapshot.nonMessageTokens,
-				});
-				return undefined;
+				return { messages: preparedContext.messages, contextMessages: preparedContext.contextMessages };
 			};
 
-			const agent = new Agent({
+			const agent = createCodingSession({
 				...runtimeConfig,
 				sessionId: sessionKey,
 				getApiKey: (p: string) => getAuthKey(p),
@@ -431,6 +379,7 @@ export function useAgent(deps: UseAgentDeps) {
 			agentsMapRef.current.delete(key);
 			compactionModelsRef.current.delete(key);
 			agentConfigFingerprintsRef.current.delete(key);
+			managers.current.delete(key.replace(/:session$/, ''));
 			contextAttributionRef.current.delete(key);
 			preparedContextRef.current.delete(key);
 			contextUsageRef.current.delete(key);
@@ -453,15 +402,19 @@ export function useAgent(deps: UseAgentDeps) {
 
 export function createSessionSecurityManager(
 	securityConfig: { permission?: PermissionConfig; security?: SecurityConfig; approvalMode?: 'always-ask' | 'write' | 'yolo'; approval?: Record<string, 'allow' | 'deny' | 'prompt'>; source?: () => SecurityConfigSource },
-	enqueuePermission: (req: PermissionRequest) => void,
+	enqueuePermission: (req: PermissionRequest, manager?: SecurityManager) => void,
+	cwd = process.cwd(),
 ): SecurityManager {
 	const manager = createSecurityManager({
 		config: securityConfig.permission,
-		security: securityConfig.security,
+		security: cwd === process.cwd() ? securityConfig.security : loadConfig(cwd).security,
 		approvalMode: securityConfig.approvalMode,
 		approval: securityConfig.approval,
-		source: securityConfig.source,
-		cwd: process.cwd(),
+		source: cwd === process.cwd() ? securityConfig.source : () => {
+				const live = loadConfig(cwd);
+				return { permission: live.permission, permissions: live.permissions, approvalMode: live.tools?.approvalMode, approval: live.tools?.approval };
+			},
+		cwd,
 		onWarning: (message) => showToast(message, 'warn'),
 		onPersist: (rules) => {
 			try {
@@ -484,14 +437,14 @@ export function createSessionSecurityManager(
 		},
 	});
 	manager.setListener((req) => {
-		enqueuePermission(req);
+		enqueuePermission(req, manager);
 	});
 	return manager;
 }
 
 export function createSessionFactory(
 	securityConfig: { permission?: PermissionConfig; security?: SecurityConfig; approvalMode?: 'always-ask' | 'write' | 'yolo'; approval?: Record<string, 'allow' | 'deny' | 'prompt'>; source?: () => SecurityConfigSource },
-	enqueuePermission: (req: PermissionRequest) => void,
+	enqueuePermission: (req: PermissionRequest, manager?: SecurityManager) => void,
 	sessionStore?: SessionStore,
 ) {
 	return async (
@@ -505,38 +458,23 @@ export function createSessionFactory(
 	) => {
 		initProviders();
 		const customCfg = customProviders[provider];
-		const resolvedHeaders = resolveProviderHeaders(provider, readCredential(provider), customCfg?.headers, sessionId);
 
-		const def = getAgentDefinition(agentName);
-
-		const agentConfig: AgentRegistryConfig = {
-			model: {
-				id: model,
-				name: model,
-				provider,
-				api: provider,
-				baseUrl: customCfg?.baseUrl,
-				headers: resolvedHeaders,
-			},
-			getApiKey: (p: string) => getAuthKey(p),
-			safety: loadConfig(process.cwd()).safety,
-		};
-
-		const allTools = createAllToolsWithSecurity(securityManager, agentConfig, undefined, sessionId);
-
-		let skillTools: AgentTool[] = [];
-		let skillCount = 0;
-		try {
-			const { skills, tools } = await discoverAndCreateSkillTools();
-			skillTools = tools;
-			skillCount = skills.size;
-		} catch {}
-
-		const agentTools = def ? filterToolsByAgent([...allTools, ...skillTools], agentName) : [...allTools, ...skillTools];
 
 		const sessionEntry = sessionId ? sessionStore?.get(sessionId) : undefined;
 		const sessionCwd = sessionEntry?.directory || process.cwd();
 		const config = loadConfig(sessionCwd);
+		const contextWindow = customCfg?.models?.[model]?.contextWindow ?? lookupContextWindow(model, provider);
+		const catalog = await loadAgentCatalog(sessionCwd);
+		const def = getAgentDefinition(agentName, catalog);
+		if (!def) throw new Error('Unknown agent: ' + agentName);
+		if (securityManager.cwd !== sessionCwd) securityManager = createSessionSecurityManager(securityConfig, enqueuePermission, sessionCwd);
+		const effort = thinkingEffort ?? (def.thinkingLevel === 'off' ? 'none' : def.thinkingLevel);
+		const resolved = resolveCodingModel(provider, model, customCfg, sessionId, effort, readCredential(provider));
+		const agentConfig = {
+			catalog, cwd: sessionCwd, parentRoles: [def], thinkingEffort: effort, model: resolved,
+			getApiKey: getAuthKey, safety: config.safety,
+		};
+		const pool = await assembleWorkspaceTools(securityManager, agentConfig, agentName, sessionStore, sessionId);
 		const context = loadContext(sessionCwd, {
 			model,
 			provider,
@@ -544,42 +482,12 @@ export function createSessionFactory(
 			references: config.references,
 		});
 
-		const skillsHint = skillCount > 0
-			? `\n\nSkills are available. Use the find_skills tool to discover skills by topic or task, then use the skill tool to load a specific skill's instructions.`
-			: '';
-		const systemPrompt = [context.systemPrompt + skillsHint].filter(Boolean).join('\n\n');
-		const contextMessages = buildContextMessages(def?.prompt);
-		const contextWindow = customCfg?.models?.[model]?.contextWindow ?? lookupContextWindow(model, provider);
-		const attribution: ContextAttribution = {
-			baseSystemPrompt: context.sections.baseSystemPrompt,
-			systemContext: [
-				context.sections.environment,
-				context.sections.projectReferences,
-				...context.sections.instructionFiles,
-			].filter(Boolean),
-			skillsHint,
-			fingerprint: context.fingerprint,
-		};
-		const preparedTools = agentTools.map((tool) => ({
-			name: tool.name,
-			description: tool.description,
-			parameters: tool.parameters,
-		}));
-		const initialSnapshot = createPreparedContextSnapshot({
-			context: { systemPrompt, messages: [], tools: preparedTools, contextMessages },
-			attribution,
-			modelId: model,
-			providerId: provider,
-			contextWindow,
-		});
+		const modelConfig = agentConfig.model;
+		const sharedRuntime = assembleCodingAgentConfig({ context, tools: pool, contextWindow, provider, rolePrompt: def.prompt,
+			model: modelConfig, cwd: sessionCwd, memory: config.memory, getApiKey: p => getAuthKey(p),
+			safety: config.safety, thinkingEffort: effort, maxTurns: def.maxTurns });
 		const transformContext = createTransformContextFn(
-			() => ({
-				model,
-				provider,
-				contextWindow,
-				headers: resolvedHeaders,
-				nonMessageTokens: initialSnapshot.nonMessageTokens,
-			}),
+			() => sharedRuntime.compactionModel,
 			(p: string) => getAuthKey(p),
 			{},
 			{
@@ -594,24 +502,7 @@ export function createSessionFactory(
 		);
 
 
-		const agent = new Agent({
-			sessionId,
-			model: {
-				id: model,
-				name: model,
-				provider,
-				api: provider,
-				baseUrl: customCfg?.baseUrl,
-				headers: resolvedHeaders,
-			},
-			systemPrompt,
-			contextMessages,
-			getApiKey: (p: string) => getAuthKey(p),
-			tools: agentTools,
-			maxTurns: def?.maxTurns,
-			streamOptions: thinkingEffort ? { thinkingEffort } : undefined,
-			transformContext,
-		});
+		const agent = createCodingSession({ ...sharedRuntime, transformContext }, { sessionId });
 
 		return { agent, config: agentConfig, securityManager };
 	};

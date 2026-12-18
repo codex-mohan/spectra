@@ -48,7 +48,7 @@ const DEFAULT_TIMEOUT = 30000;
 
 const connectedServers = new Map<string, ConnectedServer>();
 
-export async function connectServer(config: McpServerConfig): Promise<ConnectedServer> {
+export async function connectServer(config: McpServerConfig, signal?: AbortSignal): Promise<ConnectedServer> {
 	if (connectedServers.has(config.name)) {
 		throw new Error(`Server "${config.name}" is already connected`);
 	}
@@ -76,74 +76,81 @@ export async function connectServer(config: McpServerConfig): Promise<ConnectedS
 		throw new Error(`MCP server "${config.name}" must have either "command" or "url"`);
 	}
 
-	await client.connect(transport);
-
-	let tools: McpToolDefinition[] = [];
 	try {
-		const result = await client.listTools();
-		tools = result.tools ?? [];
-	} catch {
-		tools = [];
-	}
+		signal?.throwIfAborted();
+		await client.connect(transport, { signal, timeout });
 
-	let resources: McpResourceDefinition[] = [];
-	let resourceTemplates: McpResourceTemplateDefinition[] = [];
-	try {
-		const result = await client.listResources();
-		resources = (result.resources ?? []) as McpResourceDefinition[];
-	} catch {
-		resources = [];
-	}
-	try {
-		const result = await client.listResourceTemplates();
-		resourceTemplates = (result.resourceTemplates ?? []) as McpResourceTemplateDefinition[];
-	} catch {
-		resourceTemplates = [];
-	}
-
-	const connected: ConnectedServer = {
-		name: config.name,
-		client,
-		transport,
-		tools,
-		resources,
-		resourceTemplates,
-		config,
-		refCount: 0,
-	};
-
-	connectedServers.set(config.name, connected);
-
-	client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+		let tools: McpToolDefinition[] = [];
 		try {
-			const result = await client.listTools();
-			const existing = connectedServers.get(config.name);
-			if (existing) {
-				existing.tools = result.tools ?? [];
+			const result = await client.listTools(undefined, { signal, timeout });
+			tools = result.tools ?? [];
+		} catch {
+			tools = [];
+		}
+
+		let resources: McpResourceDefinition[] = [];
+		let resourceTemplates: McpResourceTemplateDefinition[] = [];
+		try {
+			const result = await client.listResources(undefined, { signal, timeout });
+			resources = (result.resources ?? []) as McpResourceDefinition[];
+		} catch {
+			resources = [];
+		}
+		try {
+			const result = await client.listResourceTemplates(undefined, { signal, timeout });
+			resourceTemplates = (result.resourceTemplates ?? []) as McpResourceTemplateDefinition[];
+		} catch {
+			resourceTemplates = [];
+		}
+
+		signal?.throwIfAborted();
+		const connected: ConnectedServer = {
+			name: config.name,
+			client,
+			transport,
+			tools,
+			resources,
+			resourceTemplates,
+			config,
+			refCount: 0,
+		};
+
+		connectedServers.set(config.name, connected);
+
+		client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+			try {
+				const result = await client.listTools();
+				const existing = connectedServers.get(config.name);
+				if (existing) {
+					existing.tools = result.tools ?? [];
+				}
+			} catch {
+				// ignore
 			}
-		} catch {
-			// ignore
-		}
-	});
+		});
 
-	client.setNotificationHandler(ResourceListChangedNotificationSchema, async () => {
-		const existing = connectedServers.get(config.name);
-		if (!existing) return;
-		try {
-			const result = await client.listResources();
-			existing.resources = (result.resources ?? []) as McpResourceDefinition[];
-		} catch {
-			// Keep the last known resource list when refresh fails.
-		}
-		try {
-			const result = await client.listResourceTemplates();
-			existing.resourceTemplates = (result.resourceTemplates ?? []) as McpResourceTemplateDefinition[];
-		} catch {
-			// Keep the last known template list when refresh fails.
-		}
-	});
+		client.setNotificationHandler(ResourceListChangedNotificationSchema, async () => {
+			const existing = connectedServers.get(config.name);
+			if (!existing) return;
+			try {
+				const result = await client.listResources();
+				existing.resources = (result.resources ?? []) as McpResourceDefinition[];
+			} catch {
+				// Keep the last known resource list when refresh fails.
+			}
+			try {
+				const result = await client.listResourceTemplates();
+				existing.resourceTemplates = (result.resourceTemplates ?? []) as McpResourceTemplateDefinition[];
+			} catch {
+				// Keep the last known template list when refresh fails.
+			}
+		});
 
-	return connected;
+		return connected;
+	} catch (error) {
+		await client.close().catch(() => {});
+		throw error;
+	}
 }
 
 export async function disconnectServer(name: string, force = false): Promise<void> {

@@ -3,6 +3,7 @@ import type { SecurityManager } from '../../security/index.js';
 import type { PermissionRequest } from '../../security/types.js';
 
 export function usePermissionQueue(securityRef: React.MutableRefObject<SecurityManager | null>) {
+	const owners = useRef(new Map<string, SecurityManager>());
 	const permissionQueueRef = useRef<PermissionRequest[]>([]);
 	const [permissionRequest, setPermissionRequest] = useState<PermissionRequest | null>(null);
 
@@ -12,7 +13,8 @@ export function usePermissionQueue(securityRef: React.MutableRefObject<SecurityM
 	}, []);
 
 	const enqueuePermission = useCallback(
-		(req: PermissionRequest) => {
+		(req: PermissionRequest, manager?: SecurityManager) => {
+			if (manager) owners.current.set(req.id, manager);
 			permissionQueueRef.current.push(req);
 			if (!permissionRequest) {
 				showNextPermission();
@@ -23,7 +25,8 @@ export function usePermissionQueue(securityRef: React.MutableRefObject<SecurityM
 
 	const resolvePermission = useCallback(
 		(id: string, response: { action: 'once' | 'always' | 'deny' }) => {
-			securityRef.current?.respondToRequest(id, response);
+			(owners.current.get(id) ?? securityRef.current)?.respondToRequest(id, response);
+			owners.current.delete(id);
 			permissionQueueRef.current = permissionQueueRef.current.filter((r) => r.id !== id);
 			showNextPermission();
 		},

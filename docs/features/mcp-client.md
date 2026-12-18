@@ -56,6 +56,9 @@
 
 ## Flow
 
+The [headless runner](headless.md) passes cancellation through connection and discovery, closes failed clients and tracks the connections it creates. Existing connections remain owned by their original host.
+
+
 1. `connectServer` rejects a duplicate name, creates an MCP `Client` named `spectra-mcp-<server>`, and chooses a transport: stdio when `command` is non-empty (string split on spaces or array), otherwise Streamable HTTP when `url` is set; neither throws `must have either "command" or "url"` (`client.ts:51-94`).
 2. `client.connect(transport)` completes the MCP handshake.
 3. `listTools`, `listResources`, and `listResourceTemplates` are each attempted independently; failures are swallowed and yield empty lists (`client.ts:81-101`).

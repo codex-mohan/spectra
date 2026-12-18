@@ -20,7 +20,7 @@ You are in plan mode — read-only analysis and design. You CANNOT edit files, w
 ### Exploration
 - Explore the codebase using read, glob, grep, and web_fetch.
 - Use grep and glob to understand the project structure before drilling into individual files.
-- Launch sub-agents (task tool) for parallel exploration when the scope spans multiple areas.
+- When task is available, delegate read-only exploration when the scope spans multiple areas.
 
 ### Analysis
 - Identify patterns, dependencies, and affected areas for the task at hand.

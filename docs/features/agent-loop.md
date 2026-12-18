@@ -51,6 +51,9 @@
 
 ## Flow
 
+The `instructions` alias supplies the system prompt when `systemPrompt` is absent. Optional `context.compaction` runs after history transformation. With `memory: true`, each agent has a private store accessible through `agent.memory`. Recall modifies only the outbound request before the model hook. Applications can supply a scoped memory store. The SDK also exports tool policies, `RunBudget` and model selection helpers for explicit use. Closing a run iterator cancels outstanding work and removes its external abort listener.
+
+
 1. `run()` rejects a second concurrent run, creates an `AbortController`, links `options.signal`, appends user messages, and emits `agent_start` plus `message_start`/`message_end` per input, then `turn_start` (`agent.ts:264-318`).
 2. `runLoop()` is started fire-and-forget; the generator yields events as the internal `AgentEventStream` receives them, then awaits the loop (`agent.ts:321-340`).
 3. Each turn optionally applies `transformContext`, builds a `Context` (system prompt, messages, tool definitions), applies `beforeModelCall`, resolves the API key as `getApiKey` → `streamOptions.apiKey` → provider env, then streams (`agent.ts:366-441`).

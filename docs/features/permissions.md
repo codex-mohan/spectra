@@ -45,6 +45,9 @@ Mode matrix:
 
 ## Flow
 
+Headless and ACP sessions reject approval requests immediately. Resolving or rejecting a request clears its two-minute timer. A structured `denied` flag distinguishes policy failures from recoverable tool errors in [headless runs](headless.md).
+
+
 1. Extract targets: external paths first, then path patterns (or tool patterns for non-file tools).
 2. Decide:
    1. tool safety (`deny`/`prompt`) — e.g. destructive shell patterns;

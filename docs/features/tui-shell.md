@@ -2,6 +2,8 @@
 
 > `launchTui()` mounts an OpenTUI React root and `App` owns the terminal interface: home and chat routes, the prompt bar, the streaming transcript, the overlay/dialog set, and per-session view state.
 
+The [memory editor](memory-tool.md) manages profile, preferences, today’s workspace notes, project memory and legacy entries. Both session creation paths preload a bounded snapshot. Before a model call the TUI retrieves matching sections. Successful turns can retain recognized preference declarations.
+
 ## Source
 
 - Entry: `packages/code/src/tui/index.tsx` — `launchTui()` creates the renderer, registers tree-sitter parsers, renders `App`, and waits for the renderer's `destroy` event.
@@ -61,6 +63,9 @@
 - LaTeX math (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`) is converted to Unicode before markdown rendering; fenced and inline code are left untouched.
 
 ## Flow
+
+The TUI shares model resolution, workspace tool discovery, request policy and agent construction with [headless execution](headless.md) and ACP. Interactive sessions add approval prompts, context attribution and compaction persistence.
+
 
 1. `launchTui()` prefixes `console.error` output with `[spectra]`, installs rejection/exception loggers, registers parsers, creates the renderer, renders `App`, and resolves only when the renderer is destroyed (`tui/index.tsx:12-44`).
 2. `App` reads `useTerminalDimensions()` for width/height and is state-driven: `route` is `'home' | 'chat'`; `home` renders `HomeTitle`, a centered `PromptBar`, hints, a stats row, `Tips`, and a git-aware footer; `chat` renders `ChatArea`, `PendingQueue`, the prompt (or `SubagentNav` in a child view), and `ActivityFooter` (`app.tsx:95`, `:902-1065`).
@@ -145,3 +150,7 @@
 - [permissions.md](permissions.md) — dialog requests, path safety, loop detection.
 - [doctor.md](doctor.md) — `/doctor` dialog content.
 - [sessions.md](sessions.md), [snapshots.md](snapshots.md), `settings.md` — persistence, revert, and planned settings surface.
+
+## Request sizing
+
+The final tool registry controls built-in tool guidance, skill discovery hints and per-tool instructions. When the estimated fixed request exceeds 90% of the compaction threshold, the runtime uses shorter shared instructions and schema descriptions. Tool names, schema constraints and implementations stay available. Oversized project instruction files can be excerpted with their source paths for follow-up. The estimate is approximate. Large extension catalogs or a single very large user input can still exceed a model window.

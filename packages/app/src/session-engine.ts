@@ -139,12 +139,14 @@ export class SessionEngine {
 	private createAgent(session: Session, options?: SessionRunOptions): Agent {
 		return new Agent({
 			model: session.model,
-			systemPrompt: session.config.systemPrompt,
+			systemPrompt: session.config.systemPrompt ?? session.config.instructions,
 			tools: options?.tools ?? session.config.tools,
 			maxTurns: session.config.maxTurns,
 			toolExecution: session.config.toolExecution,
 			beforeToolCall: session.config.beforeToolCall,
 			afterToolCall: session.config.afterToolCall,
+			context: session.config.context,
+			memory: session.config.memory,
 			transformContext: session.config.transformContext,
 			beforeModelCall: session.config.beforeModelCall,
 			convertToLlm: session.config.convertToLlm,

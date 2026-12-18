@@ -1,3 +1,4 @@
+import { loadConfig } from '../services/config.js';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { dirname, resolve } from 'node:path';
@@ -5,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { Message } from '@mohanscodex/spectra-ai';
 import { jobRegistry } from '../services/job-registry.js';
 import { loadContext } from '../services/context.js';
-import { getMemoryFileSpec, type MemoryTarget } from '../services/memory.js';
+import { checkedMemoryPath, memoryTargets, isProjectMemory, type MemoryTarget } from '../services/memory.js';
 import { loadAllSkills } from '../services/skill-catalog.js';
 import { ArtifactStore } from './artifact-store.js';
 import { readFilesystemResource, resolveContainedPath } from './filesystem-resource.js';
@@ -94,10 +95,13 @@ export class MemoryProtocolHandler implements ProtocolHandler {
 
 	async resolve(url: InternalUrl, context: ResolveContext): Promise<InternalResource> {
 		const target = (resourceName(url) || 'project') as MemoryTarget;
-		if (!['memory', 'user', 'project'].includes(target)) throw new Error('memory:// expects memory, user, or project');
-		const spec = getMemoryFileSpec(target, context.cwd);
+		if (!memoryTargets.includes(target)) throw new Error('Unknown memory scope');
+		const config = loadConfig(context.cwd).memory;
+		if (config?.enabled === false || (isProjectMemory(target) && config?.projectScope === false)) {
+			throw new Error('This memory scope is disabled.');
+		}
 		try {
-			return await readFilesystemResource(url.href, spec.path, true);
+			return await readFilesystemResource(url.href, checkedMemoryPath(target, context.cwd), true);
 		} catch (error) {
 			if ((error as Error).message.startsWith('Resource not found:')) return textResource(url.href, '', 'text/markdown');
 			throw error;
@@ -105,7 +109,7 @@ export class MemoryProtocolHandler implements ProtocolHandler {
 	}
 
 	async complete(): Promise<UrlCompletion[]> {
-		return ['project', 'user', 'memory'].map((value) => ({ value }));
+		return memoryTargets.map((value) => ({ value }));
 	}
 }
 

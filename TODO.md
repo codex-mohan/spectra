@@ -2,12 +2,7 @@
 
 > **Scope split:** this file is an idea backlog only. Scheduled work, status, and acceptance criteria live in [`PHASES.md`](PHASES.md); feature contracts live in [`docs/features/`](docs/features/README.md). When an item here is scheduled, move it to `PHASES.md` instead of tracking it in both places.
 
-## 1. Context compaction
-
-Automatic context management that summarizes old conversation history when approaching token limits, preserving recent turns verbatim.
-
-- [ ] Async pruning pass: mark old tool outputs as compacted, protect recent 40K, never prune `skill` tool outputs
-- [ ] Auto-continue after compaction ("Continue if you have next steps...")
+Scheduled context compaction, tool discovery, structured memory and sandbox work now live in [the phase ledger](PHASES.md). Section numbers below are backlog references, independent of phase IDs.
 
 ## 2. Command system: slash invocation, templates, and plugin commands
 
@@ -327,8 +322,6 @@ Support bundled access to popular AI coding subscription plans — giving users 
 Reference checkout: `C:\Users\wwwmo\reference-projects\oh-my-pi`.
 
 **Tool parity candidates:**
-- [ ] Tool registry: separate always-on tools from gated/hidden tools, with settings-based activation
-- [ ] Tool discovery: BM25 search over hidden tools so agents can activate specialized tools mid-session
 - [ ] Cross-harness MCP discovery: load and normalize MCP server definitions from project/user `.codex`, `.claude`, `.opencode`, and other supported harness/app config locations; merge by server name with explicit Spectra precedence, preserve source provenance, and never modify foreign configuration files
 - [ ] Code intelligence: add LSP tool support for diagnostics, references, rename, code actions, symbols, hover, and definitions
 - [ ] Debugger integration: add DAP tool support for launch/attach, breakpoints, stepping, stack, scopes, variables, and evaluation
@@ -338,7 +331,6 @@ Reference checkout: `C:\Users\wwwmo\reference-projects\oh-my-pi`.
 - [ ] Output artifacts: persist truncated tool output behind stable `artifact://` references
 - [ ] Internal URL schemes: resolve `agent://`, `artifact://`, `issue://`, `pr://`, `skill://`, and related schemes through read/search-shaped tools
 - [ ] Image tools: inspect images with vision models and generate/edit images via configured image providers
-- [ ] Memory tools: split durable memory into retain, recall, reflect, edit/learn/manage flows instead of one generic memory tool
 - [ ] Checkpoint/rewind: conversation-state collapse points for pruning exploratory context while keeping a report
 - [ ] Replace string-match edit with hashline-style anchored patching: `[path#tag]`, tight line ops, content-hash freshness checks, and fresh tags after every edit
 - [ ] Record file snapshots from read/search output so edit anchors prove the model saw the target lines
@@ -568,12 +560,3 @@ Phase 2: promote `model-catalog.ts` into a registry with refresh strategies (`of
 - `962f17b` `ai(chore)` regenerate model catalog (Codex 5 → 8 models)
 - `0a4db17` `code(fix)` stop the OAuth dialog from cancelling its own login on re-render
 - `f13dd1e` `code(fix)` dual-loopback OAuth callback, abort frees port 1455, exchange retry, pixel callback page
-
-
-## Deferred — sandboxed execution
-
-Removed from Phase 9 by user decision (2026-11-22). Keep as a future security phase, not active work.
-
-- OS-level sandbox for tool execution (Linux/macOS first, Windows follow-up), with `write` remaining the default approval mode.
-- Reference behavior: `openai/codex` sandbox boundaries; no bindings or shared runtime in the SDKs.
-- Prerequisite: the existing permission/path-safety/SSRF layer stays the only policy owner; sandboxing must wrap it, not bypass it.

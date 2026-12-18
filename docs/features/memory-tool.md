@@ -1,95 +1,76 @@
-# Memory tool
+# Memory and automatic recall
 
-> Reads and mutates charter-bounded memory files (`memory`, `user`, `project`) through the agent tool `memory`.
+Spectra Code sends a bounded selection of saved notes to the configured model when it constructs a session. Use `/memory` to review, add or remove notes. The editor manages the fixed scopes below. The memory tool also manages categorized Markdown documents. Successful TUI turns can retain a limited set of preferences automatically.
 
-## Source
+## Files and scope
 
-- Entry: `packages/code/src/tools/memory.ts` — argument schema, operation dispatch, result text.
-- Entry: `packages/code/src/services/memory.ts` — file locations, char limits, entry delimiter, locking, atomic writes.
-- Collaborators:
-  - `packages/code/src/tools/index.ts:33-51` — `memoryTool` is in `builtinTools`.
-  - `packages/code/src/tools/index.ts:62` — `memory` is in `SKIP_PERMISSION_CHECK`.
-  - `packages/code/src/internal-urls/core-protocols.ts:92-112` — `memory://` resource handler for `read`.
-  - `packages/code/src/tui/ui/memory-dialog.tsx` — TUI editor using the same service functions.
-  - `packages/code/src/utils/paths.ts:5-16` — `$SPECTRA_HOME` (default `~/.spectra`) backs the global directory.
+Global files live under `$SPECTRA_HOME/memory` (default `~/.spectra/memory`). Workspace files live under `.spectra/memory` in the session directory.
 
-## Registration / gating
+| Target | Scope | File | Character limit |
+| --- | --- | --- | ---: |
+| profile | Global | profile.md | 8192 |
+| preferences | Global | preferences.md | 8192 |
+| project | Workspace | PROJECT.md | 2200 |
+| recent | Workspace | recent/YYYY-MM-DD.md (UTC) | 8192 |
+| user | Global | USER.md (legacy profile) | 1375 |
+| memory | Global | MEMORY.md (general notes) | 2200 |
 
-- Registered by: `createBuiltinTools` (`tools/index.ts:47`), exported through `builtinTools` and therefore present in every tool assembly path that starts from the builtins.
-- Enabled by: always. `config.memory.enabled` and `config.memory.projectScope` exist (`services/config.ts:31,44-47`) but no code reads them; the service has no config dependency.
-- Permission profile: none. `capabilities: { reads: true, writes: true }` (`tools/memory.ts:18`), but the name is skipped by `wrapExecute`, so no permission prompt and no path-safety check accompanies a write.
+New files separate entries with a Markdown horizontal rule surrounded by blank lines. Existing files retain their section-sign delimiter. No migration is required. Limits count UTF-16 code units.
 
-## Inputs
+## Categorized documents
 
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `target` | `memory \| user \| project` | yes | Memory scope. |
-| `action` | `add \| replace \| remove \| read \| list` | yes | Operation. |
-| `entry` | `string` | for `add`/`replace`/`remove` | Exact entry text; `replace`/`remove` match by exact equality after trimming. |
-| `replacement` | `string` | for `replace` | New entry text. |
+Choose `global` for knowledge shared by the user or `workspace` for the current project. Each uses the corresponding memory directory above. A document ID such as `research/attention/indexers` maps to `research/attention/indexers.md`. Choose one to five lowercase category components and a file stem. Letters, digits, hyphens and underscores are supported. The first character must be alphanumeric. The top-level `recent` directory is reserved.
 
-## Outputs
+`services/memory-documents.ts` stores a name, description, source, UTC update time and archive flag as Markdown frontmatter. The path is the ID. Moving a file changes its ID. Additional simple frontmatter fields survive saves. Use plain Markdown or one-line scalar metadata. A generated `INDEX.md` lists active documents. A custom index without the generator marker is preserved. Managed saves refresh the index. Use rebuild after editing files manually.
 
-- `read`: `<target> (<used>/<limit> chars, <n> entries):` followed by entries separated by blank lines; `No entries in <target>.` when empty.
-- `list`: `<target>: <n> entries, <used>/<limit> chars used.`
-- `add`/`replace`/`remove`: a one-line success message including the new `used/limit`; failures use `errorResult` with the service message.
-- No structured details, events, or streamed updates.
-- Files written: `MEMORY.md`, `USER.md` (global), `PROJECT.md` (project) — see state below.
-
-## Flow
-
-1. Dispatch on `action` in `packages/code/src/tools/memory.ts:42-84`.
-2. `read`/`list` call `readEntries` and `getMemoryUsage`, which read the target file if it exists.
-3. `add` rejects missing `entry`, then `addEntry` trims the text, rejects an exact duplicate, appends, and checks the char limit before writing.
-4. `replace` requires both `entry` and `replacement`; it finds the exact existing entry and swaps it, rejecting the write if the limit would be exceeded.
-5. `remove` requires `entry`, finds it by exact match, and rewrites the file without it.
-6. Every write goes through `writeEntries`: char-limit check, `${path}.lock` acquisition (10 attempts, 50 ms spin), a drift check, then write to `${path}.tmp` and `renameSync` over the target (`services/memory.ts:49-102`).
-7. Entries are stored as one text file, joined by a line containing `§` (`DELIMITER`, `services/memory.ts:5,40,89`).
-
-## State / persistence
-
-- `memory` → `<SPECTRA_HOME>/memory/MEMORY.md`, limit 2200 chars.
-- `user` → `<SPECTRA_HOME>/memory/USER.md`, limit 1375 chars.
-- `project` → `<cwd>/.spectra/memory/PROJECT.md`, limit 2200 chars.
-- `<SPECTRA_HOME>` is `$SPECTRA_HOME` when set, otherwise `~/.spectra` (`utils/paths.ts:5-16`).
-- Entries are the unit of storage; reading splits on `\n§\n`, trims, and drops empties.
-- Files persist across sessions and processes; no database or index is involved.
-- The tool description claims memory is loaded into the agent context at session start. In this repository, context composition (`services/context.ts`) does not read these files; only the `memory` tool, the TUI memory dialog, and `read` with `memory://<scope>` read them. No automatic session-start injection was found in `packages/code/src` or `packages/agent/src`.
-
-## Security
-
-- Memory writes bypass the permission layer, including writes to `PROJECT.md` outside the working-directory approval flow and to the global home directory. This is intentional per `SKIP_PERMISSION_CHECK` but means the agent can persist arbitrary text without user confirmation.
-- No secrets handling: entries are plain text and can be read by any later session with the tool or `read memory://...`.
-- The lock is advisory and process-local-ish: it is a `wx` file with a busy-wait retry, and a crashed process can leave a stale `.lock` that blocks writes until removed manually.
-- `driftCheck` reads the file immediately before comparing it to that same snapshot (`services/memory.ts:77-85,95-97`), so it cannot detect an external modification made before the write begins; the only observable protection is the atomic rename.
-- Char limits count JavaScript string length (UTF-16 code units), not bytes.
-- A write attempted while the file does not yet exist can throw from the "currently N" branch of `addEntry` (`services/memory.ts:113-116`), which reads the file for the error message.
-
-## Errors
-
-| Condition | Result |
+| Action | Inputs and behavior |
 | --- | --- |
-| `entry` missing on add/replace/remove | `Missing required parameter: entry` (or `entry (the entry to replace)`). |
-| `replacement` missing on replace | `Missing required parameter: replacement`. |
-| Duplicate add | `Entry already exists in <label>.` |
-| Replace/remove target absent | `Entry not found in <label>.` |
-| Char limit exceeded | `<label> would exceed char limit (<used>/<limit>...). Remove or shorten existing entries first.` |
-| Lock not acquired | `Could not acquire lock: <path>` thrown out of the tool. |
+| save | Provide id, description and entry (the full Markdown body). Supply the revision from read to change existing content. |
+| search | Supply query. Returns up to eight matching sections with document IDs. |
+| list | Lists active documents. Pass section = archive to see archived IDs. |
+| read | Provide id and optionally a heading in section. Includes revision and provenance. |
+| reflect | Suggests reviewing identical bodies, long multi-section notes and notes over 90 days old. Leaves files unchanged. |
+| split | Provide id, revision, a unique section heading and an unused destination ID. Writes the new note first. An interrupted move may leave a duplicate. |
+| archive / restore | Provide id and revision. Archived files remain readable by ID and are excluded from normal retrieval. |
+| forget | Provide id and revision. Deletes the file. Previously sent context and session history are unaffected. |
+| rebuild | Regenerate the scoped directory and recreate the SQLite search index from Markdown. |
 
-## Limitations
+For example, ask the agent to save the following workspace note.
 
-- Exact-string matching means a whitespace or wording change makes `replace`/`remove` fail.
-- No entry-level ids, timestamps, ordering controls, search, or size reporting beyond `list`.
-- `config.memory.enabled`/`projectScope` are inert.
-- No session-start context injection despite the tool description.
-- Concurrent writers serialize only through the lock file; there is no compare-and-swap with the previous content.
-- ACP sessions include this tool because they build from `createBuiltinTools`, but without the permission wrapper.
+```json
+{"target":"workspace","action":"save","id":"architecture/search","description":"File search choices","entry":"## Backend\nUse Branchcut for path queries."}
+```
+
+A later question about Branchcut can retrieve this section without a tool call. To consolidate notes, read the originals, save and verify the combined document, then archive redundant sources. A stale revision requires another read.
+
+## Retrieval and retention
+
+- `services/memory-search.ts` uses SQLite FTS5 in memory under Bun and Node. It indexes Markdown heading sections and weights IDs, names and descriptions using BM25. Newer update dates break ties. Each query checks document hashes. Up to four scoped indexes are cached. Restarting rebuilds them lazily without a second persistent copy of the notes.
+- `services/memory-context.ts` uses the latest user text before model calls in the TUI, ACP and child agents. Up to two hits per scope share the existing byte budget with fixed notes. Excerpts include scope and ID. A search failure leaves fixed notes available. Catalog scans are synchronous and limited to 2,000 documents and 8 MiB of body text per scope. Each document is capped at 64 KiB. Very large collections can add latency.
+- `services/memory-retention.ts` recognizes standalone declarations after a successful, attachment-free TUI turn. Examples include “I prefer short answers”, “I prefer Bun”, “I prefer Rust” and “This project uses Vitest”. It stores only recognized values under `learned/`, updates matching keys and skips duplicates, archived notes and notes with changed bodies. Test runner preferences stay in the workspace. These notes are preloaded even when the query does not mention them.
+- Set `memory.autoCapture` to false to stop automatic saves. It defaults to true. Automatic capture does not parse arbitrary transcripts, tool results or assistant messages, and does not run an extra model. Other facts require an explicit save. ACP supports retrieval and tool operations without automatic capture.
+
+## Request assembly
+
+Both TUI paths in `packages/code/src/tui/hooks/use-agent.ts` and ACP session creation in `integrations/acp/server.ts` call `services/context.ts` to prepare the role and memory. Before dispatch, the role stays in developer context. The runtime prefixes the latest user input with labeled, JSON-escaped background notes on a request-only copy. The stable system prompt and stored chat messages stay separate. The TUI counts the notes toward context usage. Subagents in `tools/task.ts` automatically receive only workspace notes. This limits preload, not what their allowed tools can explicitly read.
+
+`services/memory-context.ts` reads the newest entries first and up to two days of recent notes from the last seven UTC dates. It shares the available space among sections, redistributing spare bytes and clipping UTF-8 safely. The limit is 15% of the context window number in **bytes**, capped at 8000 bytes. At four bytes per estimated token, an 8192-token window allows about 307 tokens. Unknown windows use 8192. Exact provider token counts vary.
+
+Empty, unavailable or disabled memory adds no message. The main TUI and ACP refresh recall before model calls. Start a new session to clear earlier conversation history.
+
+## Registration and operations
+
+`tools/index.ts` registers `tools/memory.ts`. The agent selects a target and action. Use `list` for usage, `read` for all entries, `add` for an entry, and `replace` or `remove` for an exact trimmed match. Replacement also requires `replacement`. The recent target edits today's file. The read tool exposes the same targets through `memory://profile` and related URLs in `internal-urls/core-protocols.ts`. The local editor in `tui/ui/memory-dialog.tsx` remains available for manual maintenance.
+
+## State, permissions and failures
+
+- Both access settings default to true. Set `memory.enabled` to false to disable automatic recall, agent memory operations and memory URLs. Set `memory.projectScope` to false to exclude workspace notes only. These settings do not revoke ordinary filesystem access or erase notes already sent to a model.
+- Notes are plaintext. Keep credentials out of memory. Treat workspace content as untrusted, especially when opening a third-party repository. The context labels notes as background data. This is guidance to the model, not an isolation boundary.
+- `services/memory.ts` rejects linked files, nonregular files, linked memory directories and files over 64 KiB. Writes create the containing directory, take an exclusive lock before reading, write a temporary file, and rename it. A stale lock after a crash can block edits.
+- Duplicate, missing, empty and oversized entries produce validation errors. Concurrent writers fail on lock contention. The editor reports filesystem failures. There is no embedding search or remote sync. Automatic consolidation is limited to the recognized preference keys.
 
 ## Tests
 
-- No tests in `packages/code/src/__tests__/` cover `tools/memory.ts` or `services/memory.ts`. Claims above are from source; locking and drift behavior are not exercised by the suite.
+`packages/code/src/__tests__/memory-documents.test.ts` covers new categories, two workspaces, index loss, external edits, correction, archive, deletion, unsafe paths, an 8K window, selective recall, retention rules, duplicate review and section splitting.
 
-## Related
-
-- [read.md](read.md), [sessions.md](sessions.md), [permissions.md](permissions.md), [config.md](config.md)
-- Settings keys: `memory.enabled`, `memory.projectScope` (declared, unused)
+`packages/code/src/__tests__/memory-context.test.ts` checks first writes, pre-model context, legacy files, date selection, workspace boundaries, flags, clipping, unsafe paths and corrections. `context-entry-points.test.ts` checks separation from the stable system prompt.

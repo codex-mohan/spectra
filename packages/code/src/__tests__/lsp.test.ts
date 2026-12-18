@@ -423,7 +423,8 @@ describe('lsp writethrough', { timeout: 30_000 }, () => {
 		const local = pushManager();
 		try {
 			writeFileSync(file, 'plain text\n');
-			const outcome = await runLspWritethrough(file, undefined, { manager: local, inlineWaitMs: 1000 });
+			// Allow the fixture's full 1500 ms push wait plus processing time. The deferred case tests a short deadline.
+			const outcome = await runLspWritethrough(file, undefined, { manager: local, inlineWaitMs: 3000 });
 			expect(outcome.text).toContain('Pushed warning');
 		} finally {
 			await local.shutdownAll();

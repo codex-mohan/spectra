@@ -204,7 +204,16 @@ export const SETTINGS: readonly SettingDefinition[] = [
 		tab: 'memory',
 		section: 'Memory',
 		label: 'Enabled',
-		description: 'Enable project memory',
+		description: 'Allow agent memory access and automatic recall',
+		default: true,
+	},
+	{
+		path: 'memory.autoCapture',
+		type: 'boolean',
+		tab: 'memory',
+		section: 'Memory',
+		label: 'Remember preferences',
+		description: 'Save recognized user preferences and project test runners from successful chat turns',
 		default: true,
 	},
 	{
@@ -213,7 +222,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
 		tab: 'memory',
 		section: 'Memory',
 		label: 'Project scope',
-		description: 'Store memory per project instead of globally',
+		description: 'Include workspace notes and recent work alongside global memory',
 		default: true,
 	},
 	{

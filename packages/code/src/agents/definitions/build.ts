@@ -10,7 +10,7 @@ export const buildAgent: AgentDefinition = {
 	temperature: 0,
 	prompt: `## Mode: Build
 
-You are in build mode — full development access. All tools are available.
+You are in build mode — full development access. Use the tools provided for this session.
 
 ### Before You Do Anything
 - Read the files most relevant to the task before forming a plan or writing code.

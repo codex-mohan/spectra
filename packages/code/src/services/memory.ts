@@ -1,157 +1,119 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, unlinkSync, copyFileSync, openSync, closeSync } from 'fs';
-import { join } from 'path';
+import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { getGlobalDataDir } from '../utils/paths.js';
 
-const DELIMITER = '§';
+export const memoryTargets = ['profile', 'preferences', 'project', 'recent', 'user', 'memory'] as const;
+export type MemoryTarget = (typeof memoryTargets)[number];
 
-export type MemoryTarget = 'memory' | 'user' | 'project';
-
-interface MemoryFileSpec {
-	path: string;
-	charLimit: number;
-	label: string;
+export function isProjectMemory(target: MemoryTarget): boolean {
+	return target === 'project' || target === 'recent';
 }
 
-function getMemoryDir(): string {
-	return join(getGlobalDataDir(), 'memory');
-}
-
-function getProjectMemoryDir(cwd?: string): string {
-	const dir = cwd || process.cwd();
-	return join(dir, '.spectra', 'memory');
-}
-
-export function getMemoryFileSpec(target: MemoryTarget, cwd?: string): MemoryFileSpec {
+export function getMemoryFileSpec(target: MemoryTarget, cwd = process.cwd(), date = new Date()) {
+	const global = join(getGlobalDataDir(), 'memory');
+	const local = join(cwd, '.spectra', 'memory');
+	const day = date.toISOString().slice(0, 10);
 	switch (target) {
-		case 'memory':
-			return { path: join(getMemoryDir(), 'MEMORY.md'), charLimit: 2200, label: 'Memory' };
-		case 'user':
-			return { path: join(getMemoryDir(), 'USER.md'), charLimit: 1375, label: 'User Profile' };
-		case 'project':
-			return { path: join(getProjectMemoryDir(cwd), 'PROJECT.md'), charLimit: 2200, label: 'Project Memory' };
+		case 'profile': return { path: join(global, 'profile.md'), charLimit: 8192, label: 'Profile' };
+		case 'preferences': return { path: join(global, 'preferences.md'), charLimit: 8192, label: 'Preferences' };
+		case 'recent': return { path: join(local, 'recent', day + '.md'), charLimit: 8192, label: 'Recent work' };
+		case 'memory': return { path: join(global, 'MEMORY.md'), charLimit: 2200, label: 'Memory' };
+		case 'user': return { path: join(global, 'USER.md'), charLimit: 1375, label: 'User Profile' };
+		case 'project': return { path: join(local, 'PROJECT.md'), charLimit: 2200, label: 'Project Memory' };
 	}
 }
 
-export function readEntries(target: MemoryTarget, cwd?: string): string[] {
-	const spec = getMemoryFileSpec(target, cwd);
-	if (!existsSync(spec.path)) return [];
-	const content = readFileSync(spec.path, 'utf-8').trim();
-	if (!content) return [];
-	return content.split(`\n${DELIMITER}\n`).map((e) => e.trim()).filter(Boolean);
+// Keep existing entry boundaries in legacy files. New documents use Markdown horizontal rules.
+function separator(target: MemoryTarget) {
+	return ['user', 'memory', 'project'].includes(target) ? '\n\u00a7\n' : '\n\n---\n\n';
 }
 
-export function charUsage(target: MemoryTarget, cwd?: number): number {
-	const spec = getMemoryFileSpec(target, cwd as unknown as string);
-	if (!existsSync(spec.path)) return 0;
-	return readFileSync(spec.path, 'utf-8').length;
+export function checkedMemoryPath(target: MemoryTarget, cwd = process.cwd(), date?: Date): string {
+	const file = getMemoryFileSpec(target, cwd, date).path;
+	const dirs = isProjectMemory(target) ? [join(cwd, '.spectra'), join(cwd, '.spectra', 'memory')] : [];
+	for (const dir of new Set([...dirs, dirname(file)])) {
+		const stat = lstatSync(dir, { throwIfNoEntry: false });
+		if (stat && !stat.isDirectory()) throw new Error('Expected a memory directory without symlinks');
+	}
+	const stat = lstatSync(file, { throwIfNoEntry: false });
+	if (stat && (!stat.isFile() || stat.nlink > 1 || stat.size > 65536)) throw new Error('Unsafe or oversized memory file');
+	return file;
 }
 
-function acquireLock(lockPath: string): void {
-	const maxRetries = 10;
-	const delayMs = 50;
-	for (let i = 0; i < maxRetries; i++) {
-		try {
-			const fd = openSync(lockPath, 'wx');
-			closeSync(fd);
-			return;
-		} catch {
-			if (i === maxRetries - 1) throw new Error(`Could not acquire lock: ${lockPath}`);
-			const start = Date.now();
-			while (Date.now() - start < delayMs) { /* spin */ }
+export function readEntries(target: MemoryTarget, cwd?: string, date?: Date): string[] {
+	const path = checkedMemoryPath(target, cwd, date);
+	if (!existsSync(path)) return [];
+	return readFileSync(path, 'utf8').replace(/\r\n/g, '\n').split(separator(target)).map(e => e.trim()).filter(Boolean);
+}
+
+export function charUsage(target: MemoryTarget, cwd?: string): number {
+	return readEntries(target, cwd).join(separator(target)).length;
+}
+
+type Result = { success: boolean; message: string };
+
+function updateEntries(target: MemoryTarget, cwd: string | undefined, change: (entries: string[]) => string[] | string): Result {
+	const date = new Date();
+	const spec = getMemoryFileSpec(target, cwd, date);
+	const path = checkedMemoryPath(target, cwd, date);
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	const lock = path + '.lock';
+	const fd = openSync(lock, 'wx', 0o600);
+	try {
+		const entries = change(readEntries(target, cwd, date));
+		if (typeof entries === 'string') return { success: false, message: entries };
+		const delimiter = separator(target);
+		if (entries.some(e => !e.trim() || e.replace(/\r\n/g, '\n').includes(delimiter))) {
+			return { success: false, message: 'Provide one nonempty entry without an entry separator.' };
 		}
-	}
-}
-
-function releaseLock(lockPath: string): void {
-	try { unlinkSync(lockPath); } catch { /* ignore */ }
-}
-
-function atomicWrite(filePath: string, content: string): void {
-	const dir = filePath.substring(0, filePath.lastIndexOf('/')) || filePath.substring(0, filePath.lastIndexOf('\\'));
-	if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-	const tmpPath = `${filePath}.tmp`;
-	writeFileSync(tmpPath, content, 'utf-8');
-	renameSync(tmpPath, filePath);
-}
-
-function driftCheck(filePath: string, expectedSnapshot: string | null): void {
-	if (!existsSync(filePath)) return;
-	const current = readFileSync(filePath, 'utf-8');
-	if (expectedSnapshot !== null && current !== expectedSnapshot) {
-		const bakPath = `${filePath}.bak.${Date.now()}`;
-		copyFileSync(filePath, bakPath);
-		throw new Error(`External modification detected on ${filePath}. Backup saved to ${bakPath}. Refusing to overwrite.`);
+		const content = entries.join(delimiter);
+		if (content.length > spec.charLimit) {
+			return { success: false, message: spec.label + ' would exceed char limit (' + content.length + '/' + spec.charLimit + '). Shorten entries first.' };
+		}
+		const temp = path + '.' + randomUUID() + '.tmp';
+		try {
+			writeFileSync(temp, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+			renameSync(temp, path);
+		} finally {
+			rmSync(temp, { force: true });
+		}
+		return { success: true, message: 'Updated ' + spec.label + ' (' + content.length + '/' + spec.charLimit + ' chars).' };
+	} finally {
+		closeSync(fd);
+		rmSync(lock);
 	}
 }
 
 export function writeEntries(target: MemoryTarget, entries: string[], cwd?: string): void {
-	const spec = getMemoryFileSpec(target, cwd);
-	const content = entries.join(`\n${DELIMITER}\n`);
-	if (content.length > spec.charLimit) {
-		throw new Error(`${spec.label} would exceed char limit (${content.length}/${spec.charLimit}). Remove or shorten existing entries first.`);
-	}
-	const lockPath = `${spec.path}.lock`;
-	acquireLock(lockPath);
-	try {
-		const expectedSnapshot = existsSync(spec.path) ? readFileSync(spec.path, 'utf-8') : null;
-		driftCheck(spec.path, expectedSnapshot);
-		atomicWrite(spec.path, content);
-	} finally {
-		releaseLock(lockPath);
-	}
+	const result = updateEntries(target, cwd, () => entries);
+	if (!result.success) throw new Error(result.message);
 }
 
-export function addEntry(target: MemoryTarget, entry: string, cwd?: string): { success: boolean; message: string } {
-	const spec = getMemoryFileSpec(target, cwd);
-	const entries = readEntries(target, cwd);
-	const trimmed = entry.trim();
-	if (entries.some((e) => e === trimmed)) {
-		return { success: false, message: `Entry already exists in ${spec.label}.` };
-	}
-	const newEntries = [...entries, trimmed];
-	const newContent = newEntries.join(`\n${DELIMITER}\n`);
-	if (newContent.length > spec.charLimit) {
-		const currentSize = readFileSync(spec.path, 'utf-8').length;
-		return { success: false, message: `${spec.label} would exceed char limit (${newContent.length}/${spec.charLimit}, currently ${currentSize}). Remove or shorten existing entries first.` };
-	}
-	writeEntries(target, newEntries, cwd);
-	return { success: true, message: `Added to ${spec.label} (${newContent.length}/${spec.charLimit} chars).` };
+export function addEntry(target: MemoryTarget, entry: string, cwd?: string): Result {
+	return updateEntries(target, cwd, entries => entries.includes(entry.trim()) ? 'Entry already exists.' : [...entries, entry.trim()]);
 }
 
-export function replaceEntry(target: MemoryTarget, oldEntry: string, newEntry: string, cwd?: string): { success: boolean; message: string } {
-	const spec = getMemoryFileSpec(target, cwd);
-	const entries = readEntries(target, cwd);
-	const idx = entries.findIndex((e) => e === oldEntry.trim());
-	if (idx === -1) {
-		return { success: false, message: `Entry not found in ${spec.label}.` };
-	}
-	const updated = [...entries];
-	updated[idx] = newEntry.trim();
-	const newContent = updated.join(`\n${DELIMITER}\n`);
-	if (newContent.length > spec.charLimit) {
-		return { success: false, message: `Replacement would exceed char limit (${newContent.length}/${spec.charLimit}).` };
-	}
-	writeEntries(target, updated, cwd);
-	return { success: true, message: `Replaced entry in ${spec.label} (${newContent.length}/${spec.charLimit} chars).` };
+export function replaceEntry(target: MemoryTarget, oldEntry: string, newEntry: string, cwd?: string): Result {
+	return updateEntries(target, cwd, entries => {
+		const index = entries.indexOf(oldEntry.trim());
+		if (index === -1) return 'Entry not found.';
+		if (entries.some((e, i) => i !== index && e === newEntry.trim())) return 'Entry already exists.';
+		entries[index] = newEntry.trim();
+		return entries;
+	});
 }
 
-export function removeEntry(target: MemoryTarget, entry: string, cwd?: string): { success: boolean; message: string } {
-	const spec = getMemoryFileSpec(target, cwd);
-	const entries = readEntries(target, cwd);
-	const idx = entries.findIndex((e) => e === entry.trim());
-	if (idx === -1) {
-		return { success: false, message: `Entry not found in ${spec.label}.` };
-	}
-	entries.splice(idx, 1);
-	writeEntries(target, entries, cwd);
-	const newContent = entries.join(`\n${DELIMITER}\n`);
-	return { success: true, message: `Removed from ${spec.label} (${newContent.length}/${spec.charLimit} chars).` };
+export function removeEntry(target: MemoryTarget, entry: string, cwd?: string): Result {
+	return updateEntries(target, cwd, entries => {
+		const index = entries.indexOf(entry.trim());
+		if (index === -1) return 'Entry not found.';
+		entries.splice(index, 1);
+		return entries;
+	});
 }
 
-
-export function getMemoryUsage(target: MemoryTarget, cwd?: string): { used: number; limit: number; entries: number } {
-	const spec = getMemoryFileSpec(target, cwd);
+export function getMemoryUsage(target: MemoryTarget, cwd?: string) {
 	const entries = readEntries(target, cwd);
-	const content = entries.join(`\n${DELIMITER}\n`);
-	return { used: content.length, limit: spec.charLimit, entries: entries.length };
+	return { used: entries.join(separator(target)).length, limit: getMemoryFileSpec(target, cwd).charLimit, entries: entries.length };
 }

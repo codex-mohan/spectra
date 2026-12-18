@@ -19,7 +19,7 @@ import {
 
 const CONFIG_HINT = 'Set BRAVE_SEARCH_API_KEY or TAVILY_API_KEY, or configure tools.webSearch.providers in spectra.json.';
 
-export function createWebSearchTool(guard: SsrfGuard = new SsrfGuard()): SpectraTool {
+export function createWebSearchTool(guard: SsrfGuard = new SsrfGuard(), cwd = process.cwd()): SpectraTool {
 	return {
 		name: 'web_search',
 		capabilities: { reads: false, writes: false },
@@ -34,7 +34,7 @@ Requires a configured provider: BRAVE_SEARCH_API_KEY or TAVILY_API_KEY.`,
 			limit: z.number().optional().describe('Maximum results (1-10, default from config or 5)'),
 		}),
 		execute: async (args, ctx) => {
-			const config = loadConfig().tools?.webSearch ?? {};
+			const config = loadConfig(cwd).tools?.webSearch ?? {};
 			const providerIds = config.providers?.length ? config.providers : (['brave', 'tavily'] as const);
 			const limit = clampInt(args.limit ?? config.maxResults, DEFAULT_MAX_RESULTS, 1, MAX_RESULTS);
 			const timeoutMs = clampInt(config.timeoutMs, DEFAULT_TIMEOUT_MS, 1_000, MAX_TIMEOUT_MS);

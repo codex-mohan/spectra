@@ -85,7 +85,7 @@
 | `security` | `SecurityConfig` | no | Deep-merged security object. |
 | `providers` | `Record<string, CustomProviderConfig>` | no | Custom OpenAI-compatible providers. |
 | `references` | `ProjectReferenceConfig[]` | no | Extra directories; merged by `name`. |
-| `memory` | `MemoryConfig` | no | `enabled`, `projectScope`. |
+| `memory` | `MemoryConfig` | no | `enabled`, `projectScope`, `autoCapture`. See [memory](memory-tool.md). |
 | `skills` | `SkillsConfig` | no | Legacy `autoSynthesize` / `confirmBeforeSave` keys, both marked deprecated. |
 | `commands` | `CommandConfig` | no | `shellExecution` for templates. |
 | `shell` | `string` | no | Preferred shell. |

@@ -25,7 +25,7 @@
 | `contextWindow` | `number` | yes | Model window; from `customCfg.models[id].contextWindow` or `lookupContextWindow` (`use-agent.ts:156`). |
 | `threshold` | `number` | no | Fraction of the window that becomes the threshold. |
 | `thresholdTokens` | `number` | no | Absolute threshold; wins over `threshold`. |
-| `reserveTokens` | `number` | no | Reserve floor, default 16,384. |
+| `reserveTokens` | `number` | no | Explicit reserve floor. By default use the smaller of 16,384 and 20% of the window, subject to the existing 15% minimum. |
 | `keepRecentTokens` | `number` | no | Retained tail budget, default 20,000. |
 | `nonMessageTokens` | `number` | no | System prompt, tools, context messages, skills; supplied by the prepared snapshot. |
 | `messages` | `readonly Message[]` | yes | Canonical session transcript. |
@@ -47,7 +47,7 @@
 3. Context size is `max(latestProviderPromptTokens, local estimate excluding opaque reasoning + nonMessageTokens)` (`compaction.ts:185-192`).
 4. If that is `<= thresholdTokens`, messages pass through unchanged (`compaction.ts:316`).
 5. `findCompactionCutPoint` walks backwards accumulating `estimateMessageTokens` until `keepRecentTokens` is reached, then `safeTailStart` refuses to split a tool call from its results (`compaction.ts:209-240`).
-6. A missing API key or an aborted signal returns the original messages (`compaction.ts:321-322`).
+6. Summaries use the session endpoint and headers. A keyless HTTP(S) loopback endpoint can use a local placeholder. Without credentials for another endpoint, or on cancellation, history stays intact.
 7. `buildCompactionPrompt` serializes the prefix under `SUMMARY_PROMPT` (goal, decisions, files, tool results, next steps; "Do not invent facts") and streams it with `maxTokens = summaryMaxTokens` (`compaction.ts:9-20`, `332-341`).
 8. Only `text_delta` chunks are accumulated; an empty or aborted summary aborts the compaction (`compaction.ts:341-342`).
 9. `compactMessages` applies the summary only if the estimated total strictly shrinks; otherwise the original array is returned (`compaction.ts:291`).
@@ -73,7 +73,7 @@
 | --- | --- |
 | Unknown/zero context window | No budget; messages pass through unchanged |
 | Fewer than two messages | `needsCompaction` false; `compactMessages` returns a copy |
-| No API key for the provider | Unchanged messages, no error surfaced |
+| No API key for a remote provider | Unchanged messages |
 | Aborted before or during streaming | Unchanged messages |
 | Empty summary | Unchanged messages |
 | Summary does not reduce estimated size | `compactMessages` returns the original array |
@@ -93,6 +93,10 @@
 - The automatic path supplies no `maxTokens` override beyond `summaryMaxTokens` and no temperature, so summary style is provider-default.
 - `/compress` is the only manual entry point; there is no `/compact` alias.
 - `context.ts` contributes only system-prompt text and reference/instruction blocks to the accounting; its instruction-file discovery is capped at depth 5 and 1,000,000 characters per file.
+
+## Small windows
+
+An 8,192-token window reserves 1,639 tokens and triggers above 6,553. The recent history target is capped at 70% of the remaining history budget after fixed request costs. The reducer keeps tool calls with their results and accepts only smaller summaries. With no room for history, compaction cannot repair excessive fixed costs.
 
 ## Tests
 

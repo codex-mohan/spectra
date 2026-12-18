@@ -43,6 +43,9 @@
 
 ## Flow
 
+The [headless runner](headless.md) validates explicit resume IDs against workspace, role, model and provider before restoring messages. It saves each completed message and includes prior assistant usage in cost checks.
+
+
 1. `create` generates the id `Date.now().toString(36)-<6 base36 chars>` and calls `save` (`session-store.ts:195-219`).
 2. TUI submits a prompt; `SessionManager.runPrompt` reuses the agent when `<agent>:<model>:<provider>:<effort>` still matches, otherwise calls the injected `agentFactory` and restores `loadedMessages` through `agent.restoreHistory` (`session-manager.ts:158-191`).
 3. `runPrompt` iterates `agent.run(prompt)`, forwarding `message_*`, `tool_execution_*`, and `agent_end` events to callbacks, and flips status `busy` → `idle` in `finally` (`:193-273`).

@@ -30,7 +30,7 @@ const ACTIONS = [
 	'request',
 ] as const;
 
-export function createLspTool(): SpectraTool {
+export function createLspTool(cwd: string = process.cwd()): SpectraTool {
 	return {
 		name: 'lsp',
 		capabilities: { reads: true, writes: false },
@@ -52,7 +52,7 @@ diagnostics accepts a file or "*" for a workspace sweep.`,
 			payload: z.string().optional().describe('JSON payload for action=request'),
 		}),
 		execute: async (args, context) => {
-			const config: LspConfig | undefined = loadConfig().tools?.lsp;
+			const config: LspConfig | undefined = loadConfig(cwd).tools?.lsp;
 			const settings = resolveLspSettings(config);
 			if (!settings.enabled) return errorResult('LSP is disabled (tools.lsp.enabled=false).');
 
@@ -67,7 +67,7 @@ diagnostics accepts a file or "*" for a workspace sweep.`,
 			const actionContext: ActionContext = {
 				manager: getLspManager(config),
 				args: args as LspArgs,
-				cwd: process.cwd(),
+				cwd,
 				signal,
 			};
 

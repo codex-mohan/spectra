@@ -29,6 +29,7 @@ Rules:
 | Browser | [browser.md](browser.md) | `packages/code/src/browser/`, `packages/code/src/tools/browser.ts` | 6 | documented |
 | MCP client | [mcp-client.md](mcp-client.md) | `packages/code/src/integrations/mcp/` | 0 | documented |
 | ACP server | [acp-server.md](acp-server.md) | `packages/code/src/integrations/acp/server.ts` | 0 | documented |
+| Headless coding runtime | [headless.md](headless.md) | `packages/code/src/runtime/headless.ts`, `packages/code/src/cli.ts` | 9B | documented |
 | Permissions and security | [permissions.md](permissions.md) | `packages/code/src/security/` | 0 | documented |
 | Sessions | [sessions.md](sessions.md) | `packages/code/src/services/session-store.ts` | 0 | documented |
 | Snapshots and revert | [snapshots.md](snapshots.md) | `packages/code/src/services/snapshot-manager.ts` | 0 | documented |

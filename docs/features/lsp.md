@@ -100,7 +100,7 @@
 - Request ids are remapped per link; notifications are broadcast; server requests are forwarded to the first link.
 - `initialize` results are cached; a released server lingers 5 minutes, the daemon exits after 15 minutes idle.
 - A mux client owns only its socket, so `running` is derived from the socket connection and the daemon-owned server stays reusable: clients are not respawned between calls.
-- `reload` and shutdown send `spectra/muxShutdown` to the daemon, which kills every server for that project (whole process tree on Windows, including `tsserver`/`typingsInstaller` children) before replying. The daemon also stops its servers before exiting.
+- `reload` and shutdown send `spectra/muxShutdown` to the daemon, which kills every server for that project (whole process tree on Windows, including `tsserver`/`typingsInstaller` children) before replying. If Windows taskkill fails, the daemon signals the direct server process. Descendant cleanup is best effort in that case. The daemon also stops its servers before exiting.
 - `tools.lsp.shared: false` or `SPECTRA_LSP_MUX_DISABLE=1` forces private servers.
 
 ## State / persistence

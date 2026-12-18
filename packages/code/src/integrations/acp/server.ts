@@ -1,17 +1,18 @@
+import { getAuthKey, lookupContextWindow } from '../../tui/utils/model-config.js';
 import { createInterface } from 'readline';
 import { Agent, type AgentEvent } from '@mohanscodex/spectra-agent';
 import { initProviders } from '@mohanscodex/spectra-ai';
 import type { Message, Model, AssistantMessage, AssistantMessageEvent } from '@mohanscodex/spectra-ai';
-import { loadContext, buildContextMessages, type ContextComposeOptions } from '../../services/context.js';
+import { loadContext, type ContextComposeOptions } from '../../services/context.js';
 import { loadConfig } from '../../services/config.js';
 import { AgentRegistry } from '../../agents/registry.js';
-import { loadAgentCatalog, filterToolsByAgent } from '../../agents/index.js';
-import { createAllToolsWithExtensions } from '../../tools/index.js';
+import { loadAgentCatalog } from '../../agents/index.js';
+import { assembleWorkspaceTools, createWorkspaceSecurity } from '../../tools/index.js';
 import { connectAllServers, shutdownAllServers } from '../mcp/index.js';
-import { readAll } from '../../services/auth-store.js';
-import { resolveProviderHeaders } from '../../services/model-service.js';
 import { APP_VERSION } from '../../services/app-version.js';
 import { safetyUpdate } from './safety.js';
+import { createCodingSession } from '../../runtime/session.js';
+import { assembleCodingAgentConfig, resolveCodingModel, resolveCodingModelReference } from '../../runtime/assembly.js';
 
 
 export function buildAcpSystemPrompt(cwd?: string, options: Omit<ContextComposeOptions, 'cwd'> = {}): string {
@@ -114,7 +115,7 @@ export class ACPAdapter {
 
 			const sessionStartedAt = new Date();
 			const config = loadConfig(requestCwd);
-			const catalog = await loadAgentCatalog();
+			const catalog = await loadAgentCatalog(requestCwd);
 			const agentName = config.agent || 'build';
 			const def = catalog.definitions[agentName];
 			if (!def) {
@@ -122,49 +123,38 @@ export class ACPAdapter {
 				return;
 			}
 
-			const providerModel = config.model || 'anthropic/claude-sonnet-4-20250514';
-			const provider = providerModel.includes('/') ? providerModel.split('/')[0] : 'anthropic';
-			const modelId = providerModel.includes('/') ? providerModel.split('/').slice(1).join('/') : providerModel;
+			const { provider, model: modelId } = resolveCodingModelReference(config.model || 'anthropic/claude-sonnet-4-20250514', config.provider || 'anthropic');
 
 			if (config.mcp?.length) {
 				await connectAllServers(config.mcp).catch(() => {});
 			}
 
-			// ACP has no /skills review surface, so proposals remain a TUI-only capability.
-			const toolResult = await createAllToolsWithExtensions({ includeSkillProposal: false });
-			const agentTools = def ? filterToolsByAgent(toolResult.all, agentName, catalog) : toolResult.all;
+			const custom = config.providers?.[provider];
+			const contextWindow = custom?.models?.[modelId]?.contextWindow ?? lookupContextWindow(modelId, provider);
 
-			const systemPrompt = buildAcpSystemPrompt(requestCwd, {
+			const context = loadContext(requestCwd, {
 				model: modelId,
 				provider,
 				sessionStartedAt,
 				references: config.references,
 			});
 
-			const getApiKey = (p: string) => {
-				const cred = readAll()[p];
-				return cred?.type === 'api' ? cred.key : undefined;
-			};
-			const credential = readAll()[provider];
-			const model: Model = {
-				id: modelId,
-				name: modelId,
-				provider,
-				api: provider,
-				headers: resolveProviderHeaders(provider, credential, undefined, sessionId),
-			};
-
-			const agent = new Agent({
-				model,
+			const getApiKey = getAuthKey;
+			const model = resolveCodingModel(provider, modelId, custom, sessionId, def.thinkingLevel);
+			const registry = { model, getApiKey, cwd: requestCwd, catalog, parentRoles: [def], safety: config.safety, thinkingEffort: def.thinkingLevel };
+			const security = createWorkspaceSecurity(requestCwd);
+			security.setListener(req => security.respondToRequest(req.id, { action: 'deny' }));
+			const pool = await assembleWorkspaceTools(security, registry, agentName, undefined, sessionId);
+			const sharedConfig = assembleCodingAgentConfig({ context, tools: pool, contextWindow, provider, rolePrompt: def.prompt,
+				model, cwd: requestCwd, memory: config.memory, getApiKey, safety: config.safety,
+				thinkingEffort: def.thinkingLevel ? (def.thinkingLevel === 'off' ? 'none' : def.thinkingLevel) : undefined,
+				maxTurns: def.maxTurns });
+			const agent = createCodingSession({
+				...sharedConfig,
 				sessionId,
-				systemPrompt,
-				contextMessages: buildContextMessages(def.prompt),
-				getApiKey,
-				tools: agentTools,
-				maxTurns: def.maxTurns ?? 10,
-			});
+			}, { sessionId });
 
-			AgentRegistry.setConfig({ model, getApiKey });
+			AgentRegistry.setConfig(registry);
 
 			this.sessions.set(sessionId, { id: sessionId, agent });
 			send(req.id!, { sessionId, serverInfo: { name: 'Spectra Code', version: APP_VERSION } });

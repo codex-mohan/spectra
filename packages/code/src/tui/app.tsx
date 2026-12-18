@@ -85,7 +85,7 @@ import { cycleEffort } from './variant-cycle.js';
 import type { SecurityManager } from '../security/index.js';
 import { jobRegistry } from '../services/job-registry.js';
 import { browserManager } from '../browser/manager.js';
-import { pluginHost } from '../plugins/host.js';
+import { pluginHost, shutdownWorkspacePlugins } from '../plugins/host.js';
 import { saveDraft, consumeDraft } from '../services/draft-store.js';
 import { createExitGate, type ExitReason } from './input/exit.js';
 import { loadTemplateDefinitions, templatesToCommands } from '../command/index.js';
@@ -322,6 +322,9 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		setTimeout(() => promptBarRef.current?.setText(draft, draft.length), 0);
 	}, []);
 
+	const securityRef = useRef<SecurityManager | null>(null);
+
+	const { permissionRequest, enqueuePermission, resolvePermission } = usePermissionQueue(securityRef);
 	const [securityConfig] = useState(() => {
 		const cfg = loadConfig();
 		return {
@@ -371,8 +374,8 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 	const sessionManager = useRef<SessionManager>(
 		new SessionManager(
 			sessionStore.current,
-			createSessionFactory(securityConfig, () => {}, sessionStore.current),
-			() => createSessionSecurityManager(securityConfig, () => {}),
+			createSessionFactory(securityConfig, enqueuePermission, sessionStore.current),
+			() => createSessionSecurityManager(securityConfig, enqueuePermission),
 		),
 	);
 
@@ -408,7 +411,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 
 	useEffect(() => () => {
 		void browserManager.closeAll();
-		void pluginHost.shutdown();
+		void shutdownWorkspacePlugins();
 	}, []);
 
 	const { status: gitStatus } = useGitStatus(process.cwd(), isLoading);
@@ -505,9 +508,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 	// ─── Child view keyboard handler is registered after switchToChildSession/exitChildView are defined ───
 
 	// --- Hooks (order matters for ref lifecycle) ---
-	const securityRef = useRef<SecurityManager | null>(null);
 
-	const { permissionRequest, enqueuePermission, resolvePermission } = usePermissionQueue(securityRef);
 
 	const { agentsMapRef, getOrCreateAgent, refreshAgents, restoreSessionHistory, abortSession, removeSessionAgent, recordContextUsage } = useAgent({
 		securityRef,
@@ -1647,6 +1648,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 			)}
 			{dialogStep?.type === 'memory' && (
 				<MemoryDialog
+					cwd={sessionId.current ? sessionStore.current.get(sessionId.current)?.directory : undefined}
 					termWidth={termWidth}
 					termHeight={termHeight}
 					onClose={() => setDialogStep(null)}

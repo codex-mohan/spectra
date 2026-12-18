@@ -349,6 +349,7 @@ export function createSecurityManager(options: PermissionManagerOptions = {}) {
 	}
 
 	async function requestApproval(permission: string, pattern: string, tool?: string, details?: string, reason?: string): Promise<void> {
+		let timeout: ReturnType<typeof setTimeout> | undefined;
 		return new Promise<void>((resolve, reject) => {
 			const id = Math.random().toString(36).slice(2, 10);
 			const alwaysPatterns = generateAlwaysPatterns(permission, pattern);
@@ -375,13 +376,13 @@ export function createSecurityManager(options: PermissionManagerOptions = {}) {
 				always: alwaysPatterns,
 			});
 
-			setTimeout(() => {
+			timeout = setTimeout(() => {
 				if (pendingRequests.has(id)) {
 					pendingRequests.delete(id);
 					reject(new PermissionDeniedError(permission, pattern));
 				}
 			}, 120000);
-		});
+		}).finally(() => clearTimeout(timeout));
 	}
 
 	function respondToRequest(id: string, response: PermissionResponse): void {
@@ -464,7 +465,7 @@ export function createSecurityManager(options: PermissionManagerOptions = {}) {
 		const externalPaths: string[] = [];
 		const pathPatterns: string[] = [];
 
-		const rawPath = (args.path || args.file_path || args.filePath) as string | undefined;
+		const rawPath = (args.path || args.file_path || args.filePath || (toolName === 'lsp' && args.file !== '*' ? args.file : undefined)) as string | undefined;
 
 		if (rawPath) {
 			const uriScheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(rawPath)?.[1]?.toLowerCase();
@@ -492,6 +493,8 @@ export function createSecurityManager(options: PermissionManagerOptions = {}) {
 		}
 
 		if (toolName === 'bash' || toolName === 'shell') {
+			const workdir = typeof args.workdir === 'string' ? resolve(cwd, args.workdir) : cwd;
+			if (!isInsideWorkingDir(workdir, cwd)) externalPaths.push(workdir);
 			const command = args.command as string | undefined;
 			if (command) {
 				const firstLine = command.split('\n')[0].trim();
@@ -502,7 +505,8 @@ export function createSecurityManager(options: PermissionManagerOptions = {}) {
 				}
 				toolPatterns.push(`${parts[0]} *`);
 
-				const { externalPaths: bashExtPaths, pathPatterns: bashPathPatterns } = extractBashPaths(command, cwd);
+				const { pathPatterns: bashPathPatterns } = extractBashPaths(command, workdir);
+				const bashExtPaths = bashPathPatterns.filter(path => !isInsideWorkingDir(path, cwd));
 				if (bashExtPaths.length > 0) {
 					for (const ep of bashExtPaths) {
 						if (!externalPaths.some((e) => resolve(cwd, e) === ep)) {
@@ -548,6 +552,7 @@ export function createSecurityManager(options: PermissionManagerOptions = {}) {
 		getDoomLoop,
 		getSsrfGuard,
 		getPathSafety,
+		cwd,
 		checkPath,
 		checkPermission,
 		extractToolPatterns,

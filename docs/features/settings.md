@@ -31,7 +31,7 @@
 
 Active plugins may contribute settings under `pluginSettings.<id>.<key>`; they appear under Tools → `Plugins · <name>` and use the same validation, scope, and CLI paths.
 
-The registry covers appearance (`theme`, `logLevel`, `settingsLayout`), model (`model`, `smallModel`, `provider`, `apiKey`), interaction (`agent`, approval mode/policy, permission rules), context (`safety.*`), memory (`memory.*`, deprecated `skills.*`), files (`security.writeGuard*`, blocked/allowed paths, references), shell (`shell`, `commands.shellExecution`), tools (web search, LSP, SSRF, doom loop), tasks (auto-background, concurrency, runtime), and providers (`providers`, `mcp`, `plugins`).
+The registry covers appearance (`theme`, `logLevel`, `settingsLayout`), model (`model`, `smallModel`, `provider`, `apiKey`), interaction (`agent`, approval mode/policy, permission rules), context (`safety.*`), memory (access, project scope, automatic preference capture, deprecated `skills.*`), files (`security.writeGuard*`, blocked/allowed paths, references), shell (`shell`, `commands.shellExecution`), tools (web search, LSP, SSRF, doom loop), tasks (auto-background, concurrency, runtime), and providers (`providers`, `mcp`, `plugins`).
 
 ## Outputs
 
