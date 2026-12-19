@@ -60,17 +60,16 @@ export class PromptHistoryService {
 
 	/** Append a prompt to history. Deduplicates consecutive identical entries. */
 	append(text: string): void {
-		const trimmed = text.trim();
-		if (!trimmed) return;
+		if (!text.trim()) return;
 
 		const last = this.history[this.history.length - 1];
-		if (last && last.text === trimmed) {
+		if (last && last.text === text) {
 			this.index = null;
 			this.draft = '';
 			return;
 		}
 
-		const entry: PromptHistoryEntry = { text: trimmed, timestamp: Date.now() };
+		const entry: PromptHistoryEntry = { text, timestamp: Date.now() };
 		this.history.push(entry);
 		if (this.history.length > MAX_HISTORY) {
 			this.history = this.history.slice(-MAX_HISTORY);

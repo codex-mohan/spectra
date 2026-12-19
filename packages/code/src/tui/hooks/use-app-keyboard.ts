@@ -19,7 +19,7 @@ interface UseAppKeyboardDeps {
 	revertedMessagesRef: React.MutableRefObject<ChatMessage[]>;
 	runRedo: () => void;
 	promptHistoryService: React.MutableRefObject<PromptHistoryService>;
-	promptBarRef: React.MutableRefObject<{ setText: (text: string, cursorOffset?: number) => void } | null>;
+	promptBarRef: React.MutableRefObject<Pick<import('../prompt-bar.js').PromptBarRef, 'setText' | 'readDraft' | 'restoreDraft'> | null>;
 
 	dialogStep: any;
 	askRequest: unknown;
@@ -299,11 +299,13 @@ export function useAppKeyboard(deps: UseAppKeyboardDeps) {
 			const dir = isUp ? -1 : 1;
 
 			if (cursor === boundary && prevCursor === boundary) {
-				const result = promptHistoryService.current.move(dir, text, cursor);
+				const draft = promptBarRef.current?.readDraft() ?? text;
+				const result = promptHistoryService.current.move(dir, draft, isUp ? 0 : draft.length);
 				if (result !== undefined) {
-					textarea.setText(result);
-					textarea.cursorOffset = isUp ? 0 : result.length;
-					lastCursorRef.current = isUp ? 0 : result.length;
+					if (promptBarRef.current) promptBarRef.current.restoreDraft(result);
+					else textarea.setText(result);
+					textarea.cursorOffset = isUp ? 0 : textarea.plainText.length;
+					lastCursorRef.current = textarea.cursorOffset;
 				}
 			}
 			return;

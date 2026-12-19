@@ -403,11 +403,11 @@ Return ONLY the title text, nothing else.`;
 				role: 'user',
 				content: userContent,
 				timestamp: Date.now(),
-				metadata: { agent: selectedAgent, model: selectedModel, provider, thinkingEffort },
+				metadata: { agent: selectedAgent, model: selectedModel, provider, thinkingEffort, pastePreview: payload.pastePreview },
 			};
 			const persistedTurn = readTurnConfiguration(userMsg);
 			const displayContent = promptText || (attachments.length > 0 ? `[${attachments.length} file${attachments.length > 1 ? 's' : ''}]` : '');
-			sessionState.addMessageTo(runSessionId, { id: uid, role: 'user', content: displayContent, attachments, model: selectedModel });
+			sessionState.addMessageTo(runSessionId, { id: uid, role: 'user', content: displayContent, attachments, model: selectedModel, metadata: userMsg.metadata });
 			sessionState.setLoadingIn(runSessionId, true);
 			sessionState.setStatusIn(runSessionId, 'Streaming...');
 			setRoute('chat');
@@ -894,7 +894,7 @@ Return ONLY the title text, nothing else.`;
 
 			// Slash commands only work when there are no attachments. A partial slash token is UI
 			// state, not a prompt; never send it to the model.
-			if (attachments.length === 0 && trimmed.startsWith('/')) {
+			if (!payload.containsPaste && attachments.length === 0 && trimmed.startsWith('/')) {
 				const parsed = parseSlashCommand(trimmed, commandRegistry.slashNames);
 				if (parsed.type === 'command') {
 					const resolved = commandRegistry.resolve(parsed.command.name);

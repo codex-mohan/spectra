@@ -162,3 +162,7 @@ Turn footers sum uncached input (↑), generated output (↓), cache reads (⟳)
 ## Show live turn and subagent activity
 
 `services/turn-meter.ts` consumes each run independently. The prompt shows elapsed time, usage and average output per elapsed second. A tilde marks pending estimates from prepared input and streamed deltas. Completion replaces estimates with reported usage. Child job rows update independently and exclude child calls from the parent counters. Spinner activity stays below the prompt. See `turn-usage.test.ts`.
+
+## Fold large text pastes and bound tool previews
+
+Pastes over 10 lines or 1,000 characters use virtual editor marks. Click Expand last paste to edit the original. History and drafts retain expanded text and fold long entries on restore. The textarea scrolls after 30% of terminal height. Shell cards show up to two command rows and the last ten output lines. Click to expand or collapse. Generic tool output also clips wide lines. Only display text is shortened. See `overflow.test.ts`.

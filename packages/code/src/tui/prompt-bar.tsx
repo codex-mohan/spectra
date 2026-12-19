@@ -1,3 +1,4 @@
+import { expandPastes, pasteLabel } from './utils/overflow.js';
 import { cacheLabel, type TurnUsage } from './utils/turn-usage.js';
 import { memo, useRef, useEffect, useState, useCallback } from 'react';
 import { SyntaxStyle } from '@opentui/core';
@@ -16,6 +17,8 @@ export interface PromptAttachment extends FileContent {
 }
 
 export interface PromptSubmitPayload {
+	containsPaste?: boolean;
+	pastePreview?: string;
 	text: string;
 	attachments: PromptAttachment[];
 }
@@ -25,6 +28,8 @@ export interface AttachmentInsertOptions {
 }
 
 export interface PromptBarRef {
+	readDraft(): string;
+	restoreDraft(text: string): void;
 	addAttachment(file: FileContent, options?: AttachmentInsertOptions): void;
 	getAttachments(): PromptAttachment[];
 	clearAttachments(): void;
@@ -43,6 +48,7 @@ export interface PromptBarProps {
 	thinkingEffort?: string;
 	initialValue?: string;
 	width?: number | 'auto';
+	termHeight?: number;
 	elapsedMs?: number | null;
 	tokenUsage?: TurnUsage;
 	speed?: number;
@@ -78,6 +84,7 @@ type ExtmarksControllerLike = {
 
 type TextareaLike = {
 	plainText?: string;
+	getTextRange?: (start: number, end: number) => string;
 	cursorOffset?: number;
 	setText?: (value: string) => void;
 	insertText?: (value: string) => void;
@@ -131,7 +138,7 @@ function syncAttachmentsFromExtmarks(textarea: TextareaLike | null): PromptAttac
 		.map((metadata) => metadata.attachment);
 }
 
-function stripAttachmentText(text: string, textarea: TextareaLike | null): string {
+function stripAttachmentText(text: string, textarea: TextareaLike | null, preserveWhitespace = false): string {
 	if (!textarea?.extmarks) return text;
 	const typeId = textarea.extmarks.getTypeId(ATTACHMENT_EXTMARK_TYPE);
 	if (typeId == null) return text;
@@ -147,6 +154,7 @@ function stripAttachmentText(text: string, textarea: TextareaLike | null): strin
 	for (const mark of marks) {
 		result = result.replace(mark.text, '');
 	}
+	if (preserveWhitespace) return result;
 	return result.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/[ \t]{2,}/g, ' ');
 }
 
@@ -161,6 +169,43 @@ export function renderPromptBar(props: PromptBarProps) {
 	const textareaRef = useRef<TextareaLike | null>(null);
 	const boxRef = useRef<unknown>(null);
 	const attachmentsRef = useRef<PromptAttachment[]>([]);
+	const pasteIndex = useRef(0);
+	const expandedPaste = useRef(false);
+	const [pasteCount, setPasteCount] = useState(0);
+	const maxRows = Math.max(2, Math.floor((props.termHeight ?? 20) * 0.3));
+	const pasteMarks = useCallback(() => {
+		const marks = textareaRef.current?.extmarks;
+		const type = marks?.getTypeId('prompt-paste');
+		if (!marks || type == null) return [];
+		return marks.getAllForTypeId(type).flatMap(mark => {
+			const content = marks.getMetadataFor(mark.id);
+			return typeof content === 'string' ? [{ ...mark, content }] : [];
+		});
+	}, []);
+	const readDraft = useCallback(() => {
+		const editor = textareaRef.current;
+		const text = editor?.plainText ?? '';
+		const marks = pasteMarks();
+		const expanded = expandPastes(text, marks, (a, b) => a === b ? '' : editor?.getTextRange?.(a, b) ?? text.slice(a, b));
+		return stripAttachmentText(expanded, editor, true);
+	}, [pasteMarks]);
+	const foldPaste = useCallback((content: string) => {
+		const editor = textareaRef.current;
+		const label = pasteLabel(content, pasteIndex.current + 1);
+		if (!label || !editor?.insertText || !editor.extmarks) return false;
+		const typeId = editor.extmarks.getTypeId('prompt-paste') ?? editor.extmarks.registerType('prompt-paste');
+		pasteIndex.current++;
+		editor.insertText(label);
+		const end = editor.cursorOffset ?? label.length;
+		editor.extmarks.create({ start: end - label.length, end, typeId, virtual: true, metadata: content });
+		setPasteCount(pasteMarks().length);
+		return true;
+	}, [pasteMarks]);
+	const restoreDraft = useCallback((text: string) => {
+		const editor = textareaRef.current;
+		editor?.setText?.('');
+		if (!foldPaste(text)) editor?.setText?.(text);
+	}, [foldPaste]);
 	const [showHint, setShowHint] = useState(false);
 	const [charCount, setCharCount] = useState(0);
 	const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
@@ -221,6 +266,7 @@ export function renderPromptBar(props: PromptBarProps) {
 	useEffect(() => {
 		if (!onGetPromptBar) return;
 		onGetPromptBar({
+			readDraft, restoreDraft,
 			addAttachment,
 			getAttachments() { return syncAttachments(); },
 			clearAttachments() {
@@ -233,11 +279,13 @@ export function renderPromptBar(props: PromptBarProps) {
 				if (cursorOffset !== undefined && textareaRef.current) textareaRef.current.cursorOffset = cursorOffset;
 			},
 		});
-	}, [addAttachment, onGetPromptBar, syncAttachments]);
+	}, [addAttachment, onGetPromptBar, syncAttachments, readDraft, restoreDraft]);
 
 	const handleContentChange = useCallback(() => {
 		const textarea = textareaRef.current;
+		setPasteCount(pasteMarks().length);
 		if (!textarea?.plainText) {
+			expandedPaste.current = false;
 			syncAttachments();
 			onTextChange?.('', 0);
 			setShowHint((previous) => (previous ? false : previous));
@@ -255,7 +303,7 @@ export function renderPromptBar(props: PromptBarProps) {
 		const textarea = textareaRef.current;
 		if (textarea && initialValue !== undefined && initialValue !== null) {
 			const current = textarea.plainText ?? '';
-			if (current !== initialValue) textarea.setText?.(initialValue);
+			if (current !== initialValue || pasteLabel(initialValue, 1)) restoreDraft(initialValue);
 		}
 	}, [inputKey, initialValue]);
 
@@ -272,10 +320,13 @@ export function renderPromptBar(props: PromptBarProps) {
 
 	const handleSubmit = useCallback(() => {
 		const textarea = textareaRef.current;
-		const text = stripAttachmentText(textarea?.plainText ?? '', textarea).trim();
+		const folded = pasteMarks().length > 0;
+		const containsPaste = folded || expandedPaste.current;
+		const text = containsPaste ? readDraft() : readDraft().trim();
+		const pastePreview = folded ? stripAttachmentText(textarea?.plainText ?? '', textarea, true) : undefined;
 		const currentAttachments = syncAttachments();
 		if (!text && currentAttachments.length === 0) return;
-		if (onSubmitIntercept?.(text)) return;
+		if (!containsPaste && onSubmitIntercept?.(text)) return;
 		textarea?.extmarks?.clear();
 		attachmentsRef.current = [];
 		setAttachments([]);
@@ -283,7 +334,10 @@ export function renderPromptBar(props: PromptBarProps) {
 		setCharCount(0);
 		// Submission may synchronously remount the input or navigate away.
 		// Finish all input cleanup before handing control to the parent.
-		onSubmit({ text, attachments: currentAttachments });
+		setPasteCount(0);
+		pasteIndex.current = 0;
+		expandedPaste.current = false;
+		onSubmit({ text, attachments: currentAttachments, ...(containsPaste ? { containsPaste, pastePreview } : {}) });
 	}, [onSubmit, onSubmitIntercept, syncAttachments]);
 
 	const handlePaste = useCallback(async (event: { bytes?: Uint8Array; preventDefault?: () => void }) => {
@@ -307,15 +361,21 @@ export function renderPromptBar(props: PromptBarProps) {
 			return;
 		}
 
-		const filePath = resolvePastedFilePath(pastedContent, process.platform);
+		const filePath = raw.includes('\n') ? null : resolvePastedFilePath(pastedContent, process.platform);
+		if (!filePath && foldPaste(raw)) {
+			event.preventDefault?.();
+			return;
+		}
 		if (filePath) {
 			event.preventDefault?.();
 			const attachment = await readLocalAttachment(filePath);
 			if (attachment) {
 				addAttachment(attachment);
+			} else if (!foldPaste(raw)) {
+				textareaRef.current?.insertText?.(raw);
 			}
 		}
-	}, [addAttachment]);
+	}, [addAttachment, foldPaste]);
 
 	const { rootWidth, bodyWidth } = resolvePromptBarWidths(width);
 	const barColor = accentColor ?? c.accent;
@@ -340,10 +400,22 @@ export function renderPromptBar(props: PromptBarProps) {
 				<box width={1} backgroundColor={barColor} height={'auto'} />
 				<box flexDirection="row" alignItems="center" backgroundColor={c.bgBar} paddingLeft={2} paddingRight={2} paddingTop={1} paddingBottom={1} width={bodyWidth}>
 					<box flexDirection="column" flexGrow={1} paddingLeft={2}>
+						{
+							pasteCount > 0 && <box height={1} onMouseDown={() => {
+								const editor = textareaRef.current;
+								const mark = pasteMarks().at(-1);
+								if (!editor || !mark) return;
+								editor.cursorOffset = mark.end;
+								if (editor.deleteCharBackward?.()) {
+									expandedPaste.current = true;
+									editor.insertText?.(mark.content);
+								}
+							}}><text fg={c.dim}>Expand last paste · {pasteCount}</text></box>
+						}
 						{showHint && (
 							<box height={1}><text fg={c.warn}>{charCount.toLocaleString()} chars</text></box>
 						)}
-						<box minHeight={1} maxHeight={6}>
+						<box minHeight={1} maxHeight={maxRows}>
 							<box flexDirection="row" flexGrow={1} gap={1}>
 								<text fg={attachments.length > 0 ? attachments[0]?.badge.color ?? c.accent : c.accent}>›</text>
 								<box flexGrow={1}>
@@ -351,8 +423,9 @@ export function renderPromptBar(props: PromptBarProps) {
 										key={inputKey}
 										placeholder={placeholder}
 										minHeight={1}
-										maxHeight={6}
+										maxHeight={maxRows}
 										width={'100%'}
+										wrapMode="char"
 										initialValue={initialValue}
 										keyBindings={[
 											{ name: 'return', action: 'submit' },

@@ -1,3 +1,4 @@
+import { useStableTerminalDimensions } from '../hooks/use-stable-terminal-dimensions.js';
 import { memo } from 'react';
 import { useRenderer } from '@opentui/react';
 import { c } from '../theme.js';
@@ -21,6 +22,7 @@ function ChatAreaImpl({
 	onTaskClick?: (childSessionId: string) => void;
 }) {
 	const renderer = useRenderer();
+	const { width } = useStableTerminalDimensions();
 	const visible = messages.filter((msg) => {
 		if (msg.role === 'tool' && !showToolCalls) return false;
 		return true;
@@ -61,6 +63,7 @@ function ChatAreaImpl({
 					visible.map((msg, i) => (
 						<MessageView
 							key={msg.id}
+							width={width}
 							msg={msg}
 							showThinking={showThinking}
 							isFirst={i === 0}

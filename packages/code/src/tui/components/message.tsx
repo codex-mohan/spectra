@@ -1,3 +1,4 @@
+import { commandPreview, outputPreview } from '../utils/overflow.js';
 import { jobMeters } from '../../services/turn-meter.js';
 import { jobRegistry } from '../../services/job-registry.js';
 import { formatUsage } from '../utils/turn-usage.js';
@@ -149,15 +150,14 @@ function BlockTool(props: { title: string; titleContent?: any; titleColor?: stri
 	);
 }
 
-function TruncatedContent(props: { text: string; maxLines: number; color?: string }) {
+function TruncatedContent(props: { text: string; maxLines: number; color?: string; width: number; tail?: boolean }) {
 	const [expanded, setExpanded] = useState(false);
-	const lines = props.text.split('\n');
-	const overflow = lines.length > props.maxLines;
-	const display = expanded || !overflow ? props.text : lines.slice(0, props.maxLines).join('\n') + '\n…';
+	const preview = outputPreview(props.text, props.width, props.maxLines, !!props.tail);
 	return (
-		<box flexDirection="column" onMouseDown={overflow ? () => setExpanded(!expanded) : undefined}>
-			<text fg={props.color || c.text}>{display}</text>
-			{overflow ? <text fg={c.dim}>{expanded ? 'click to collapse' : 'click to expand'}</text> : null}
+		<box flexDirection="column" onMouseDown={preview.overflow ? () => setExpanded(!expanded) : undefined}>
+			{!expanded && props.tail && preview.hidden > 0 && <text fg={c.dim}>({preview.hidden} earlier lines)</text>}
+			<text fg={props.color || c.text} wrapMode="char">{expanded ? props.text : preview.text}</text>
+			{preview.overflow ? <text fg={c.dim}>{expanded ? 'click to collapse' : 'click to expand'}</text> : null}
 		</box>
 	);
 }
@@ -974,6 +974,9 @@ function JobToolView({ args, details, output, isError, streaming, marginTop }: {
 }
 
 export function renderMessageView({
+	width = 80,
+	expanded = false,
+	toggleExpanded,
 	msg,
 	showThinking = true,
 	isFirst = false,
@@ -981,6 +984,9 @@ export function renderMessageView({
 	onMessageClick,
 	onTaskClick,
 }: {
+	width?: number;
+	expanded?: boolean;
+	toggleExpanded?: () => void;
 	msg: ChatMessage;
 	showThinking?: boolean;
 	isFirst?: boolean;
@@ -989,6 +995,7 @@ export function renderMessageView({
 	onTaskClick?: (childSessionId: string) => void;
 }) {
 	const mt = isFirst ? 0 : 1;
+	const bodyWidth = Math.max(8, width - 16);
 
 	if (msg.role === 'user') {
 		const completion = backgroundCompletion(msg.metadata?.backgroundCompletion);
@@ -1025,7 +1032,7 @@ export function renderMessageView({
 					<text fg={c.dim}>· {new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</text>
 				</box>
 				<text fg={c.dim}>{header.replace(/^LSP diagnostics for /, '')}</text>
-				{rest.length > 0 && <TruncatedContent text={rest.join('\n')} maxLines={4} />}
+				{rest.length > 0 && <TruncatedContent width={bodyWidth} text={rest.join('\n')} maxLines={4} />}
 			</box>
 		);
 	}
@@ -1046,9 +1053,16 @@ export function renderMessageView({
 				<text fg={c.user} attributes={1} height={1}>
 					You
 				</text>
-				<text fg={c.text} attributes={1} maxHeight={10}>
-					{msg.content}
-				</text>
+				{!expanded && typeof msg.metadata?.pastePreview === 'string' ? (
+					<box onMouseUp={event => { event.stopPropagation(); toggleExpanded?.(); }}>
+						<text fg={c.subtext}>{msg.metadata.pastePreview} · expand</text>
+					</box>
+				) : (
+					<box>
+						<text fg={c.text} attributes={1} maxHeight={expanded ? undefined : 10}>{msg.content}</text>
+						{expanded && <text fg={c.dim} onMouseUp={event => { event.stopPropagation(); toggleExpanded?.(); }}>collapse</text>}
+					</box>
+				)}
 				{msg.attachments && msg.attachments.length > 0 && (
 					<box flexDirection="row" flexWrap="wrap" gap={1} marginTop={0}>
 						{msg.attachments.map((att: PromptAttachment, i: number) => {
@@ -1365,7 +1379,8 @@ export function renderMessageView({
 		}
 
 		if (tName === 'bash' || tName === 'shell') {
-			const command = (argsObj as any)?.command || argsStr;
+			const command = String(argsObj.command || argsStr);
+			const preview = commandPreview(command, Math.max(6, bodyWidth - 12));
 			const description = (argsObj as any)?.description;
 			const exitCode = msg.exitCode ?? null;
 			const exitColor = exitCode === 0 && !toolError ? c.success : c.error;
@@ -1399,8 +1414,13 @@ export function renderMessageView({
 							</box>
 							<box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
 								<text fg={shellColor} flexShrink={0}>$ </text>
-								<code content={command} syntaxStyle={mdStyle} filetype="bash" streaming={!msg.toolArgumentsComplete} conceal={true} drawUnstyledText={false} flexShrink={1} />
+								{preview !== command && !expanded
+									? <text fg={c.text} wrapMode="char" maxHeight={2} flexShrink={1}>{preview}</text>
+									: <code content={command} wrapMode="char" syntaxStyle={mdStyle} filetype="bash" streaming={!msg.toolArgumentsComplete} conceal={true} drawUnstyledText={!!msg.toolArgumentsComplete || expanded} flexShrink={1} />}
 							</box>
+							{preview !== command && <box height={1} onMouseDown={toggleExpanded}>
+								<text fg={c.dim}>{expanded ? 'collapse command' : 'expand command'}</text>
+							</box>}
 						</box>
 						{exitCode !== null && <text fg={exitColor} flexShrink={0} wrapMode="none" paddingRight={1}>{exitCode === 0 && !toolError ? '✓' : '✗'} Exit {exitCode}</text>}
 						{exitCode === null && toolError && <text fg={c.error} flexShrink={0} wrapMode="none" paddingRight={1}>✗ Failed</text>}
@@ -1408,7 +1428,7 @@ export function renderMessageView({
 					</box>
 					<box paddingLeft={2}>
 						{output ? (
-							<TruncatedContent text={output} maxLines={MAX_SHELL_LINES} color={toolError ? c.error : undefined} />
+							<TruncatedContent width={bodyWidth} text={output} tail maxLines={MAX_SHELL_LINES} color={toolError ? c.error : undefined} />
 						) : (
 							<text fg={toolError ? c.error : c.dim}>
 								{toolError ? 'Command failed with no output' : msg.streaming ? 'Running...' : 'No output'}
@@ -1468,7 +1488,7 @@ export function renderMessageView({
 								/>
 							) : <text fg={c.dim}>Receiving file content...</text>
 						) : toolError && output ? (
-							<TruncatedContent text={output} maxLines={MAX_GENERIC_LINES} color={c.error} />
+							<TruncatedContent width={bodyWidth} text={output} maxLines={MAX_GENERIC_LINES} color={c.error} />
 						) : output ? (
 							<DiffContent text={output} filePath={path} />
 						) : (
@@ -1523,7 +1543,7 @@ export function renderMessageView({
 							{!oldString && !newString ? <text fg={c.dim}>Receiving edit...</text> : null}
 						</box>
 					) : toolError && output ? (
-						<TruncatedContent text={output} maxLines={MAX_GENERIC_LINES} color={c.error} />
+						<TruncatedContent width={bodyWidth} text={output} maxLines={MAX_GENERIC_LINES} color={c.error} />
 					) : output ? (
 						<DiffContent text={output} filePath={path} />
 					) : (
@@ -1580,7 +1600,7 @@ export function renderMessageView({
 			if (!output) return <InlineTool icon={toolError ? '!' : fetchVisual.glyph} title={displayTitle} color={fetchColor} titleColor={fetchColor} marginTop={mt} status={toolError ? 'error' : msg.streaming ? undefined : 'success'} running={msg.streaming === true} />;
 			return (
 				<BlockTool title={displayTitle} titleColor={fetchColor} borderColor={fetchColor} marginTop={mt} status={toolError ? 'error' : 'success'} running={msg.streaming === true}>
-					<TruncatedContent text={output} maxLines={MAX_GENERIC_LINES} color={toolError ? c.error : undefined} />
+					<TruncatedContent width={bodyWidth} text={output} maxLines={MAX_GENERIC_LINES} color={toolError ? c.error : undefined} />
 				</BlockTool>
 			);
 		}
@@ -1620,7 +1640,7 @@ export function renderMessageView({
 				marginTop={mt}
 				status={toolError ? 'error' : 'success'} running={msg.streaming === true}
 			>
-				<TruncatedContent text={output} maxLines={MAX_GENERIC_LINES} color={toolError ? c.error : undefined} />
+				<TruncatedContent width={bodyWidth} text={output} maxLines={MAX_GENERIC_LINES} color={toolError ? c.error : undefined} />
 				{msg.images?.map((image, index) => (
 					<box key={`tool-image-${index}`} marginTop={1} width={48} height={16}>
 						<image
@@ -1646,4 +1666,7 @@ export function renderMessageView({
 
 
 /** Memoized so streaming deltas only re-render the message that changed. */
-export const MessageView = memo(renderMessageView);
+export const MessageView = memo(function MessageView(props: Parameters<typeof renderMessageView>[0]) {
+	const [expanded, setExpanded] = useState(false);
+	return renderMessageView({ ...props, expanded, toggleExpanded: () => setExpanded(value => !value) });
+});

@@ -322,7 +322,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		const draft = consumeDraft(id);
 		if (!draft) return;
 		setDraftText(draft);
-		setTimeout(() => promptBarRef.current?.setText(draft, draft.length), 0);
+		setTimeout(() => promptBarRef.current?.restoreDraft(draft), 0);
 	}, []);
 
 	const securityRef = useRef<SecurityManager | null>(null);
@@ -837,7 +837,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		if (shuttingDownRef.current) return;
 		shuttingDownRef.current = true;
 		const id = sessionId.current;
-		if (id) saveDraft(id, draftTextRef.current);
+		if (id) saveDraft(id, promptBarRef.current?.readDraft() ?? draftTextRef.current);
 
 		const destroy = () => renderer.destroy();
 		const timer = setTimeout(destroy, 2000);
@@ -1081,7 +1081,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 					<box flexDirection="column" alignItems="center" flexShrink={0}>
 						<HomeTitle />
 						<box height={1} />
-						<PromptBar
+						<PromptBar termHeight={termHeight}
 							isLoading={isLoading}
 							inputKey={`h-${submitKey}-${navKey}`}
 							placeholder={`Ask anything... "${PLACEHOLDERS[placeholderIdx]}"`}
@@ -1195,7 +1195,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 								/>
 							) : (
 								
-							<PromptBar
+							<PromptBar termHeight={termHeight}
 								isLoading={isLoading}
 								inputKey={`c-${submitKey}-${navKey}`}
 								placeholder={'Reply...'}
