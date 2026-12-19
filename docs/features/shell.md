@@ -85,3 +85,7 @@
 
 - [tool-registry.md](tool-registry.md), [permissions.md](permissions.md), [read.md](read.md)
 - Settings keys: `shell`, `permission`, `security`
+
+## Turn cancellation
+
+Shell output publishes immediately and schedules a trailing preview for bursts within the throttle interval. Cancellation clears the pending preview and stops the process tree.

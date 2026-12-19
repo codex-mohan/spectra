@@ -11,7 +11,7 @@ import type { AgentRegistryConfig } from '../agents/registry.js';
 import type { SecurityManager } from '../security/index.js';
 import type { SessionStore } from '../services/session-store.js';
 import { jobRegistry, type JobRecord } from '../services/job-registry.js';
-import { registerJobHandle, unregisterJobHandle, getActiveAgent, setActiveAgent, clearActiveAgent } from '../services/job-control.js';
+import { getJobHandle, registerJobHandle, unregisterJobHandle, getActiveAgent, setActiveAgent, clearActiveAgent } from '../services/job-control.js';
 import { loadContext, buildContextMessages, type ContextComposeOptions } from '../services/context.js';
 import { loadConfig, type ProjectReferenceConfig } from '../services/config.js';
 import { runSubagent, type SubagentConfig } from '@mohanscodex/spectra-agent';
@@ -207,7 +207,7 @@ Set background=true to return immediately with job ids; use the job tool to insp
 				}
 				const existing = jobRegistry.get(args.task_id);
 				if (!existing || existing.parentSessionId !== owner) return errorResult(`Unknown task_id: ${args.task_id}`);
-				const handle = (await import('../services/job-control.js')).getJobHandle(args.task_id);
+				const handle = getJobHandle(args.task_id);
 				if (!handle) return errorResult(`Task ${args.task_id} cannot resume (not live in this process).`);
 				await handle.resume(args.prompt);
 				return textResult(`Resumed ${args.task_id}.`, { childSessionId: args.task_id });
@@ -269,7 +269,7 @@ Set background=true to return immediately with job ids; use the job tool to insp
 
 			const runAttempt = async (entry: typeof prepared[number], text: string, resumeMessages?: Message[]): Promise<void> => {
 				const job = jobRegistry.get(entry.jobId);
-				if (!job) return;
+				if (!job || job.state === 'cancelled') return;
 				const generation = jobRegistry.nextGeneration(entry.jobId);
 				if (!jobRegistry.transition(entry.jobId, ['queued', 'paused', 'failed', 'completed'], 'running', { error: undefined })) return;
 
@@ -279,6 +279,10 @@ Set background=true to return immediately with job ids; use the job tool to insp
 				const inherited = { ...config, parentRoles, thinkingEffort: entry.def.thinkingLevel ?? config.thinkingEffort };
 				const pool = (await import('./index.js')).createAllToolsWithSecurity(security, inherited, sessionStore, entry.childId ?? entry.jobId, undefined, cwd)
 					.filter(tool => !['ask', 'propose_skill'].includes(tool.name) && (loadedConfig.memory?.enabled !== false || tool.name !== 'memory'));
+				if (controller.signal.aborted) {
+					controllers.delete(entry.jobId);
+					return;
+				}
 				const tools = parentRoles.reduce((allowed, role) => filterToolsByDefinition(allowed, role), pool);
 
 				const meter = new TurnMeter();
@@ -314,8 +318,9 @@ Set background=true to return immediately with job ids; use the job tool to insp
 						for (const message of result.messages.slice(startIndex)) sessionStore.addMessage(entry.childId, message);
 					}
 					jobRegistry.update(entry.jobId, { retryAttempts: attempt - 1 });
-					if (!result.error || result.text.trim() || attempt >= 2 || !isRetryable(result.error) || hasCommittedOutput(result.messages)) break;
+					if (controller.signal.aborted || !result.error || result.text.trim() || attempt >= 2 || !isRetryable(result.error) || hasCommittedOutput(result.messages)) break;
 					await new Promise<void>((resolve) => setTimeout(resolve, 500));
+					if (controller.signal.aborted) break;
 				}
 
 				meter.finish();
@@ -398,7 +403,20 @@ Set background=true to return immediately with job ids; use the job tool to insp
 				);
 			}
 
-			await mapLimit(prepared, concurrency, (entry) => runAttempt(entry, entry.prompt));
+			const cancelChildren = () => {
+				for (const { jobId } of prepared) {
+					const state = jobRegistry.get(jobId)?.state;
+					if (state === 'queued' || state === 'running') getJobHandle(jobId)?.cancel();
+				}
+			};
+			ctx.signal?.addEventListener('abort', cancelChildren, { once: true });
+			try {
+				if (ctx.signal?.aborted) cancelChildren();
+				ctx.signal?.throwIfAborted();
+				await mapLimit(prepared, concurrency, (entry) => runAttempt(entry, entry.prompt));
+			} finally {
+				ctx.signal?.removeEventListener('abort', cancelChildren);
+			}
 			const results = prepared.map((entry) => jobRegistry.get(entry.jobId)).filter((job): job is JobRecord => Boolean(job));
 			const failed = results.filter((job) => job.state === 'failed');
 			const text = results.map((job) => `## ${job.description}\n${job.result ?? job.error ?? '(no output)'}`).join('\n\n');

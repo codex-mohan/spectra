@@ -39,6 +39,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | UI4 | Browse providers with compact model stats | M | done | UI3 |
 | UI5 | Preview tool images in capable terminals | M | done | UI4 |
 | UI6 | Keep the footer busy through streaming and tool transitions | S | done | UI5 |
+| UI7 | Interrupt connecting and streaming runs promptly and deliver tool previews during execution | M | done | UI6 |
 | 0 | Documentation and phase infrastructure | M | done | — |
 | 1 | Input and exit contract | S | done | 0 |
 | 2 | Web search + shared network egress | M | done | 1 |

@@ -9,7 +9,7 @@ import { stream } from '@mohanscodex/spectra-ai';
 import type { SessionStore } from '../../services/session-store.js';
 import type { SessionManager } from '../../services/session-manager.js';
 import type { SnapshotManager } from '../../services/snapshot-manager.js';
-import type { Patch } from '../types.js';
+import type { AgentEvent } from '@mohanscodex/spectra-agent';
 import type { PromptHistoryService } from '../../services/prompt-history.js';
 import { genId, getMessageBlocks } from '../utils.js';
 import { getAgentDefinition } from '../../agents/index.js';
@@ -41,8 +41,6 @@ interface UseChatSubmitDeps {
 	securityRef: React.MutableRefObject<any>;
 	snapshotManager: React.MutableRefObject<SnapshotManager>;
 	isStreamingRef: React.MutableRefObject<boolean>;
-	currentTurnStartRef: React.MutableRefObject<number | null>;
-	currentTurnMsgIdRef: React.MutableRefObject<string | null>;
 	revertPoint: string | null;
 	getOrCreateAgent: (
 		sessionId: string,
@@ -52,6 +50,7 @@ interface UseChatSubmitDeps {
 		customProviders: any,
 		effort: string | undefined,
 		history?: Message[],
+		signal?: AbortSignal,
 	) => Promise<any>;
 	getPromptEstimate: (id: string) => number;
 	recordContextUsage: (sessionId: string, assistant: AssistantMessage) => ContextUsageSnapshot | undefined;
@@ -79,6 +78,31 @@ interface UseChatSubmitDeps {
 	promptHistoryService: React.MutableRefObject<PromptHistoryService>;
 }
 
+// Providers may take time to acknowledge abort, especially before headers.
+// Release the UI immediately and keep observing late rejections.
+function untilCancelled<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+	return new Promise<T>((resolve, reject) => {
+		const abort = () => reject(signal.reason);
+		if (signal.aborted) abort();
+		else signal.addEventListener('abort', abort, { once: true });
+		work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+	});
+}
+
+async function* turnEvents<T>(events: AsyncIterable<T>, signal: AbortSignal) {
+	const iterator = events[Symbol.asyncIterator]();
+	try {
+		while (!signal.aborted) {
+			const next = await untilCancelled(iterator.next(), signal);
+			if (next.done) return;
+			yield next.value;
+		}
+	} finally {
+		if (signal.aborted) void iterator.return?.().catch(() => {});
+		else await iterator.return?.();
+	}
+}
+
 export function useChatSubmit(deps: UseChatSubmitDeps) {
 	const {
 		sessionStore,
@@ -89,8 +113,6 @@ export function useChatSubmit(deps: UseChatSubmitDeps) {
 		securityRef,
 		snapshotManager,
 		isStreamingRef,
-		currentTurnStartRef,
-		currentTurnMsgIdRef,
 		revertPoint,
 	getOrCreateAgent,
 	getPromptEstimate,
@@ -126,50 +148,12 @@ interface QueuedSteeringDisplay {
 	model: string;
 }
 
-	const shownToolCalls = useRef(new Set<string>());
-	const toolMsgMap = useRef(new Map<string, string>());
-	const toolArgsMap = useRef(new Map<string, unknown>());
-	const lastToolViewPatchAt = useRef(new Map<string, number>());
-	const partialToolJson = useRef(new Map<number, string>());
-	const streamingIdRef = useRef<string | null>(null);
-	const streamingSessionsRef = useRef(new Set<string>());
-	const preEditSnapshotRef = useRef<string | undefined>(undefined);
+	const activeTurns = useRef(new Map<string, () => void>());
+	const cancelTurn = useCallback((id: string) => activeTurns.current.get(id)?.(), []);
 	const titleGeneratedRef = useRef(false);
 	const firstUserMessageRef = useRef<string | null>(null);
 	const steeringMessagesRef = useRef(new Set<Message>());
 	const steeringDisplaysRef = useRef(new Map<Message, QueuedSteeringDisplay>());
-
-	// Streaming deltas are coalesced to one commit per animation frame. The
-	// renderer replaces global.requestAnimationFrame with its own frame clock,
-	// so this never outpaces targetFps and never caps smoothness with a timer.
-	const queuedPatches = useRef(new Map<string, Partial<ChatMessage>>());
-	const framePending = useRef(false);
-	const patchSessionRef = useRef<string | null>(null);
-
-	const flushQueuedPatches = useCallback(() => {
-		framePending.current = false;
-		const targetSessionId = patchSessionRef.current;
-		if (!targetSessionId || queuedPatches.current.size === 0) return;
-		const patches = new Map(queuedPatches.current);
-		queuedPatches.current.clear();
-		sessionState.setMessagesIn(targetSessionId, (previous) => previous.map((message) => {
-			const patch = patches.get(message.id);
-			return patch ? { ...message, ...patch } : message;
-		}));
-	}, [sessionState]);
-
-	const queuePatch = useCallback((targetSessionId: string, msgId: string, patch: Partial<ChatMessage>) => {
-		patchSessionRef.current = targetSessionId;
-		queuedPatches.current.set(msgId, { ...(queuedPatches.current.get(msgId) ?? {}), ...patch });
-		if (framePending.current) return;
-		framePending.current = true;
-		if (typeof requestAnimationFrame === 'function') {
-			requestAnimationFrame(() => flushQueuedPatches());
-		} else {
-			setTimeout(flushQueuedPatches, 16);
-		}
-	}, [flushQueuedPatches]);
-
 
 	function persistMessage(targetSessionId: string, sdkMsg: Message) {
 		if (!targetSessionId) return;
@@ -282,7 +266,7 @@ Return ONLY the title text, nothing else.`;
 			const { agent: selectedAgent, model: selectedModel, provider, thinkingEffort } = turn;
 
 			const currentSessionId = sessionId.current || '';
-			if (currentSessionId && streamingSessionsRef.current.has(currentSessionId)) {
+			if (currentSessionId && activeTurns.current.has(currentSessionId)) {
 				if (!selectedModel || !provider) {
 					showToast('Connect a provider to send prompts', 'warn');
 					return;
@@ -335,8 +319,7 @@ Return ONLY the title text, nothing else.`;
 					return;
 				}
 
-				streamingSessionsRef.current.delete(currentSessionId);
-				isStreamingRef.current = streamingSessionsRef.current.size > 0;
+				cancelTurn(currentSessionId);
 			}
 
 			if (!selectedModel || !provider) {
@@ -354,9 +337,6 @@ Return ONLY the title text, nothing else.`;
 			setSubmitKey((k) => k + 1);
 			setTokPerSec(null);
 			setElapsedMs(null);
-			shownToolCalls.current.clear();
-			toolMsgMap.current.clear();
-			toolArgsMap.current.clear();
 			if (trimmed) promptHistoryService.current.append(trimmed);
 
 			// Create session FIRST so switchSession sets activeIdRef before any messages
@@ -379,7 +359,6 @@ Return ONLY the title text, nothing else.`;
 
 			// Capture the session ID for this run — all events target THIS session
 			const runSessionId = sessionId.current!;
-			patchSessionRef.current = runSessionId;
 
 			// Build message content: text + file attachments
 			const userContent: Message['content'] = attachments.length > 0
@@ -407,9 +386,6 @@ Return ONLY the title text, nothing else.`;
 			const displayContent = promptText || (attachments.length > 0 ? `[${attachments.length} file${attachments.length > 1 ? 's' : ''}]` : '');
 			sessionState.addMessageTo(runSessionId, { id: uid, role: 'user', content: displayContent, attachments, model: selectedModel, metadata: userMsg.metadata });
 			setRoute('chat');
-			streamingSessionsRef.current.add(runSessionId);
-			isStreamingRef.current = true;
-			streamingIdRef.current = 'pending';
 			const historyBeforeTurn = [...(sessionStore.current.get(runSessionId)?.messages ?? [])];
 
 			persistMessage(runSessionId, userMsg);
@@ -437,10 +413,68 @@ Return ONLY the title text, nothing else.`;
 			let interrupted = false;
 			let requestStarted = start;
 			let firstTokenMs: number | undefined;
-			currentTurnStartRef.current = start;
+			const controller = new AbortController();
+			const { signal } = controller;
+			const pendingResults = new Map<string, string>();
+			const toolMsgMap = new Map<string, string>();
+			const toolArgsMap = new Map<string, unknown>();
+			const lastToolViewPatchAt = new Map<string, number>();
+			const partialToolJson = new Map<number, string>();
+			const queuedPatches = new Map<string, Partial<ChatMessage>>();
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const flushQueuedPatches = () => {
+				clearTimeout(timer);
+				timer = undefined;
+				if (!queuedPatches.size) return;
+				const patches = new Map(queuedPatches);
+				queuedPatches.clear();
+				sessionState.setMessagesIn(runSessionId, previous => previous.map(message => {
+					const patch = patches.get(message.id);
+					return patch ? { ...message, ...patch } : message;
+				}));
+			};
+			const queuePatch = (id: string, patch: Partial<ChatMessage>) => {
+				queuedPatches.set(id, { ...queuedPatches.get(id), ...patch });
+				// A renderer frame callback can stall while the terminal is idle.
+				timer ??= setTimeout(flushQueuedPatches, 16);
+			};
+			let unsubscribe: (() => void) | undefined;
+			let snapshot: Promise<string | undefined> | undefined;
+			let patchTarget: Message | undefined;
+			const cancel = () => {
+				if (!meter.active) return;
+				meter.finish();
+				controller.abort();
+				unsubscribe?.();
+				activeTurns.current.delete(runSessionId);
+				isStreamingRef.current = activeTurns.current.size > 0;
+				flushQueuedPatches();
+				const meta = { turnStatus: 'interrupted' as const, turnDurationMs: Math.round(meter.snapshot().elapsedMs), turnTotals };
+				sessionState.set(runSessionId, { status: 'Interrupted', meter });
+				sessionState.setMessagesIn(runSessionId, previous => previous.map(message => {
+					if (message.id === lastAssistantId) return { ...message, ...meta, streaming: false };
+					if (message.role !== 'tool' || !message.streaming || !message.toolCallId || !toolMsgMap.has(message.toolCallId)) return message;
+					return { ...message, streaming: false, toolExecutionStarted: false, toolError: true,
+						content: message.content || 'Interrupted' };
+				}));
+				// Providers require a result for each persisted tool call before
+				// accepting another prompt. Incomplete argument previews are UI-only.
+				for (const [toolCallId, toolName] of pendingResults) {
+					persistMessage(runSessionId, {
+						role: 'toolResult', toolCallId, toolName, isError: true, timestamp: Date.now(),
+						content: [{ type: 'text', text: 'Interrupted by user. Check for partial changes before retrying.' }],
+						metadata: { ...persistedTurn },
+					});
+				}
+				if (lastAssistantId && !currentAssistantId) updateLastAssistantMeta(runSessionId, meta);
+				void browserManager.freezeSession(runSessionId);
+				void pluginHost.runTurnEnd(runSessionId, 'Interrupted');
+			};
+			activeTurns.current.set(runSessionId, cancel);
+			isStreamingRef.current = true;
 
 			try {
-				const agent = await getOrCreateAgent(
+				const agent = await untilCancelled(getOrCreateAgent(
 					runSessionId,
 					persistedTurn.model,
 					persistedTurn.provider,
@@ -448,15 +482,20 @@ Return ONLY the title text, nothing else.`;
 					customProviders,
 					persistedTurn.thinkingEffort,
 					historyBeforeTurn,
-				);
-
-
-				try {
-					preEditSnapshotRef.current = await snapshotManager.current.track();
-				} catch (err) {
-					preEditSnapshotRef.current = undefined;
-					console.error('Snapshot track failed:', err);
-				}
+					signal,
+				), signal);
+				if (signal.aborted) return;
+				// Agent listeners are awaited before execution. A text-only request
+				// never needs a Git scan, and parallel tools share one baseline.
+				unsubscribe = agent.subscribe?.(async (event: AgentEvent) => {
+					if (signal.aborted || event.type !== 'tool_execution_start') return;
+					if (['read', 'glob', 'grep'].includes(event.toolName)) return;
+					snapshot ??= snapshotManager.current.track(signal).catch(error => {
+						if (!signal.aborted) console.error('Snapshot track failed:', error);
+						return undefined;
+					});
+					await snapshot;
+				});
 
 				const upsertToolView = (
 					toolCallId: string,
@@ -465,9 +504,8 @@ Return ONLY the title text, nothing else.`;
 					argumentsComplete: boolean,
 				) => {
 					if (!toolCallId) return;
-					shownToolCalls.current.add(toolCallId);
-					toolArgsMap.current.set(toolCallId, args);
-					const existingId = toolMsgMap.current.get(toolCallId);
+					toolArgsMap.set(toolCallId, args);
+					const existingId = toolMsgMap.get(toolCallId);
 					const patch: Partial<ChatMessage> = {
 						// Partial writes/edits can be large; stringifying every argument
 						// delta only to throw the string away is wasted work. The live
@@ -481,17 +519,13 @@ Return ONLY the title text, nothing else.`;
 						toolArgumentsComplete: argumentsComplete,
 					};
 					if (existingId) {
-						const now = Date.now();
-						if (!argumentsComplete && now - (lastToolViewPatchAt.current.get(existingId) ?? 0) < 100) {
-							return;
-						}
-						lastToolViewPatchAt.current.set(existingId, now);
-						if (argumentsComplete) lastToolViewPatchAt.current.delete(existingId);
-						queuePatch(runSessionId, existingId, patch);
+						if (argumentsComplete) lastToolViewPatchAt.delete(existingId);
+						else lastToolViewPatchAt.set(existingId, Date.now());
+						queuePatch(existingId, patch);
 						return;
 					}
 					const tuiId = genId();
-					toolMsgMap.current.set(toolCallId, tuiId);
+					toolMsgMap.set(toolCallId, tuiId);
 					sessionState.addMessageTo(runSessionId, {
 						id: tuiId,
 						role: 'tool',
@@ -501,8 +535,8 @@ Return ONLY the title text, nothing else.`;
 					});
 				};
 
-				for await (const ev of agent.run(userMsg)) {
-					if (sessionState.getState(runSessionId).meter !== meter) break;
+				for await (const ev of turnEvents<AgentEvent>(agent.run(userMsg, { signal }), signal)) {
+					if (signal.aborted || sessionState.getState(runSessionId).meter !== meter) break;
 					meter.observe(ev, ev.type === 'message_start' ? getPromptEstimate(runSessionId) : 0);
 					if (ev.type === 'message_end' && ev.message.role === 'user' && steeringMessagesRef.current.has(ev.message)) {
 						steeringMessagesRef.current.delete(ev.message);
@@ -535,11 +569,9 @@ Return ONLY the title text, nothing else.`;
 					if (ev.type === 'message_start' && ev.message.role === 'assistant') {
 						requestStarted = performance.now();
 						firstTokenMs = undefined;
-						partialToolJson.current.clear();
+						partialToolJson.clear();
 						const newId = genId();
 						currentAssistantId = lastAssistantId = newId;
-						currentTurnMsgIdRef.current = newId;
-						streamingIdRef.current = newId;
 						sessionState.addMessageTo(runSessionId, {
 							id: newId,
 							role: 'assistant',
@@ -552,13 +584,17 @@ Return ONLY the title text, nothing else.`;
 					}
 					if (ev.type === 'message_update' && ev.message.role === 'assistant' && currentAssistantId) {
 						const m = ev.message as AssistantMessage;
-						const blocks = getMessageBlocks(m);
-						const textContent = blocks
-							.filter((b): b is ContentBlock & { type: 'text' } => b.type === 'text')
-							.map((b) => b.content)
-							.join('\n');
-						queuePatch(runSessionId, currentAssistantId, { content: textContent, blocks });
 						const assistantEvent = ev.assistantMessageEvent;
+						// A partial tool call has its own card. Avoid serializing the
+						// entire growing argument object on every token.
+						if (assistantEvent.type !== 'toolcall_delta') {
+							const blocks = getMessageBlocks(m);
+							const textContent = blocks
+								.filter((b): b is ContentBlock & { type: 'text' } => b.type === 'text')
+								.map((b) => b.content)
+								.join('\n');
+							queuePatch(currentAssistantId, { content: textContent, blocks });
+						}
 						if ('delta' in assistantEvent && assistantEvent.delta) firstTokenMs ??= performance.now() - requestStarted;
 						if (
 							assistantEvent.type === 'toolcall_start'
@@ -570,19 +606,21 @@ Return ONLY the title text, nothing else.`;
 							if (partialCall?.type === 'toolCall') {
 								const streaming = getToolStreamingDisplay(partialCall.name);
 								if (assistantEvent.type === 'toolcall_start') {
-									partialToolJson.current.set(contentIndex, '');
+									partialToolJson.set(contentIndex, '');
 								}
 								if (assistantEvent.type === 'toolcall_delta') {
-									const raw = (partialToolJson.current.get(contentIndex) ?? '') + assistantEvent.delta;
-									partialToolJson.current.set(contentIndex, raw);
+									const raw = (partialToolJson.get(contentIndex) ?? '') + assistantEvent.delta;
+									partialToolJson.set(contentIndex, raw);
 								}
 								const complete = assistantEvent.type === 'toolcall_end';
 								if (streaming?.arguments || complete) {
 									const finalCall = complete ? assistantEvent.toolCall : partialCall;
+									const existing = toolMsgMap.get(finalCall.id);
+									if (!complete && existing && Date.now() - (lastToolViewPatchAt.get(existing) ?? 0) < 100) continue;
 									const fallback = finalCall.arguments;
 									const args = complete
 										? fallback
-										: parseToolArguments(partialToolJson.current.get(contentIndex) ?? '', fallback);
+										: parseToolArguments(partialToolJson.get(contentIndex) ?? '', fallback);
 									upsertToolView(finalCall.id, finalCall.name, args, complete);
 								}
 							}
@@ -617,31 +655,21 @@ Return ONLY the title text, nothing else.`;
 							turnDurationMs: Math.round(duration),
 						});
 
-						let patch: Patch | undefined;
-						if (preEditSnapshotRef.current) {
-							try {
-								const patchResult = await snapshotManager.current.patch(preEditSnapshotRef.current);
-								if (patchResult.files.length > 0) {
-									patch = { hash: preEditSnapshotRef.current, files: patchResult.files };
-								}
-							} catch (err) {
-								console.error('Snapshot patch failed:', err);
-							}
+						patchTarget = {
+							...m,
+							metadata: {
+								...m.metadata,
+								agent: persistedTurn.agent,
+								model: persistedTurn.model,
+								turnDurationMs: Math.round(duration),
+								turnTokens,
+								contextUsage,
+							},
+						};
+						persistMessage(runSessionId, patchTarget);
+						for (const part of m.content) {
+							if (part.type === 'toolCall') pendingResults.set(part.id, part.name);
 						}
-
-					persistMessage(runSessionId, {
-						...m,
-						metadata: {
-							...m.metadata,
-							agent: persistedTurn.agent,
-							model: persistedTurn.model,
-							turnDurationMs: Math.round(duration),
-							turnTokens,
-							patch,
-							contextUsage,
-						},
-					});
-						preEditSnapshotRef.current = undefined;
 						const e = performance.now() - start;
 						sessionState.setElapsedMsIn(runSessionId, e);
 						const ot = m.usage.output;
@@ -666,7 +694,6 @@ Return ONLY the title text, nothing else.`;
 							costUsd: turnCost,
 						});
 						currentAssistantId = null;
-						streamingIdRef.current = null;
 
 						if (firstUserMessageRef.current) {
 							const userText = firstUserMessageRef.current;
@@ -679,26 +706,25 @@ Return ONLY the title text, nothing else.`;
 					if (ev.type === 'tool_execution_start') {
 						const args = isRecord(ev.args) ? ev.args : {};
 						upsertToolView(ev.toolCallId, ev.toolName, args, true);
-						const tuiId = toolMsgMap.current.get(ev.toolCallId);
+						const tuiId = toolMsgMap.get(ev.toolCallId);
 						if (tuiId) {
 							sessionState.updateMessageIn(runSessionId, tuiId, { toolExecutionStarted: true });
 						}
 					}
 					if (ev.type === 'tool_execution_update' && (ev.toolName === 'task' || getToolStreamingDisplay(ev.toolName)?.output)) {
-						const tuiId = toolMsgMap.current.get(ev.toolCallId);
+						const tuiId = toolMsgMap.get(ev.toolCallId);
 						if (tuiId) {
 							const partialDetails = isRecord(ev.partialResult.details) ? ev.partialResult.details : undefined;
-							queuePatch(runSessionId, tuiId, {
+							queuePatch(tuiId, {
 								content: toolResultText(ev.partialResult.content),
 								...(ev.toolName === 'task' ? { toolDetails: partialDetails } : {}),
 								streaming: true,
 								toolExecutionStarted: true,
-								...(typeof partialDetails?.exitCode === 'number' ? { exitCode: partialDetails.exitCode } : {}),
 							});
 						}
 					}
 					if (ev.type === 'tool_execution_end') {
-						const args = toolArgsMap.current.get(ev.toolCallId) || {};
+						const args = toolArgsMap.get(ev.toolCallId) || {};
 						const resultDetails = isRecord(ev.result?.details) ? ev.result.details : {};
 						const toolOutput = toolResultText(ev.result?.content).trim();
 						const images = toolResultImages(ev.result?.content);
@@ -713,12 +739,13 @@ Return ONLY the title text, nothing else.`;
 							metadata: { ...persistedTurn },
 						};
 						persistMessage(runSessionId, toolMsg);
-						const tuiId = toolMsgMap.current.get(ev.toolCallId);
+						pendingResults.delete(ev.toolCallId);
+						const tuiId = toolMsgMap.get(ev.toolCallId);
 						if (tuiId) {
 							// A partial frame may still be queued for this tool. Drop it
 							// before applying the final result so stale streaming content
 							// cannot overwrite the completed message on the next flush.
-							queuedPatches.current.delete(tuiId);
+							queuedPatches.delete(tuiId);
 							const exitCode = typeof resultDetails.exitCode === 'number' ? resultDetails.exitCode : undefined;
 							const wallTimeMs = typeof resultDetails.wallTimeMs === 'number' ? resultDetails.wallTimeMs : undefined;
 							const timeoutMs = typeof resultDetails.timeoutMs === 'number' ? resultDetails.timeoutMs : undefined;
@@ -781,7 +808,7 @@ Return ONLY the title text, nothing else.`;
 					}
 			}
 			} catch (err) {
-				if (sessionState.getState(runSessionId).meter !== meter) return;
+				if (signal.aborted || sessionState.getState(runSessionId).meter !== meter) return;
 				const message = err instanceof Error ? err.message : String(err);
 				const errId = currentAssistantId || genId();
 				const errorAssistant: AssistantMessage = {
@@ -822,24 +849,32 @@ Return ONLY the title text, nothing else.`;
 				updateLastAssistantMeta(runSessionId, { turnStatus: 'error', turnTotals });
 				sessionState.setStatusIn(runSessionId, 'Error');
 			} finally {
+				unsubscribe?.();
 				meter.finish();
-				// A follow-up can start before the previous generator unwinds.
-				if (sessionState.getState(runSessionId).meter === meter) {
-					flushQueuedPatches();
-					sessionState.set(runSessionId, { meter });
-					streamingSessionsRef.current.delete(runSessionId);
-					isStreamingRef.current = streamingSessionsRef.current.size > 0;
-					if (currentTurnStartRef.current === start) {
-						preEditSnapshotRef.current = undefined;
-						streamingIdRef.current = null;
-						currentTurnStartRef.current = null;
-						currentTurnMsgIdRef.current = null;
+				clearTimeout(timer);
+				if (activeTurns.current.get(runSessionId) === cancel) {
+					activeTurns.current.delete(runSessionId);
+					isStreamingRef.current = activeTurns.current.size > 0;
+					if (sessionState.getState(runSessionId).meter === meter) {
+						flushQueuedPatches();
+						sessionState.set(runSessionId, { meter });
 					}
 				}
-
+				// Never hold the event consumer behind a working-tree diff.
+				if (snapshot && patchTarget) {
+					const target = patchTarget;
+					void snapshot.then(async hash => {
+						if (!hash) return;
+						const patch = await snapshotManager.current.patch(hash);
+						if (patch.files.length) updatePersistedMessageMetadata(runSessionId, target, { patch });
+					}).catch(error => {
+						if (!signal.aborted) console.error('Snapshot patch failed:', error);
+					});
+				}
 			}
 		},
 	[
+			cancelTurn,
 			renderedSelectedModel,
 			selectedModelRef,
 			renderedProvider,
@@ -858,8 +893,6 @@ Return ONLY the title text, nothing else.`;
 			securityRef,
 			snapshotManager,
 			isStreamingRef,
-			currentTurnStartRef,
-			currentTurnMsgIdRef,
 			setRoute,
 			setSubmitKey,
 			setRevertPoint,
@@ -923,15 +956,11 @@ Return ONLY the title text, nothing else.`;
 	);
 
 	return {
-		shownToolCalls,
-		toolMsgMap,
-		toolArgsMap,
-		streamingIdRef,
+		cancelTurn,
 		handleSubmit,
 		submitPrompt,
 		executeResolvedCommand,
 		persistMessage,
-		updateLastAssistantMeta,
 	};
 
 }

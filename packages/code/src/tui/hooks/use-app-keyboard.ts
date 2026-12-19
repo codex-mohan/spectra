@@ -13,8 +13,6 @@ interface UseAppKeyboardDeps {
 	isStreamingRef: React.MutableRefObject<boolean>;
 	onCtrlC?: () => void;
 	onCtrlD?: () => void;
-	currentTurnStartRef: React.MutableRefObject<number | null>;
-	currentTurnMsgIdRef: React.MutableRefObject<string | null>;
 	revertPoint: string | null;
 	revertedMessagesRef: React.MutableRefObject<ChatMessage[]>;
 	runRedo: () => void;
@@ -68,8 +66,6 @@ interface UseAppKeyboardDeps {
 	setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
 	setStatus: React.Dispatch<React.SetStateAction<string>>;
 	setThinkingEffort: React.Dispatch<React.SetStateAction<string | undefined>>;
-	updateMessage: (id: string, u: Partial<ChatMessage>) => void;
-	updateLastAssistantMeta: (sessionId: string, meta: Record<string, unknown>) => void;
 
 	execCmd: (item: ResolvedCommand) => void;
 	handleCycleVariant: () => void;
@@ -82,8 +78,6 @@ export function useAppKeyboard(deps: UseAppKeyboardDeps) {
 		isStreamingRef,
 		onCtrlC,
 		onCtrlD,
-		currentTurnStartRef,
-		currentTurnMsgIdRef,
 		revertPoint,
 		revertedMessagesRef,
 		runRedo,
@@ -129,8 +123,6 @@ export function useAppKeyboard(deps: UseAppKeyboardDeps) {
 		setMessages,
 		setStatus,
 		setThinkingEffort,
-		updateMessage,
-		updateLastAssistantMeta,
 		execCmd,
 		handleCycleVariant,
 		onAgentCycled,
@@ -263,26 +255,7 @@ export function useAppKeyboard(deps: UseAppKeyboardDeps) {
 				isStreaming: isStreamingRef.current,
 				hasDraft: draftText.trim().length > 0,
 			});
-			if (action === 'interrupt') {
-				if (sessionId.current) {
-					abortSession(sessionId.current);
-				}
-				const duration =
-					currentTurnStartRef.current === null
-						? undefined
-						: Math.round(performance.now() - currentTurnStartRef.current);
-				if (currentTurnMsgIdRef.current) {
-					updateMessage(currentTurnMsgIdRef.current, {
-						turnStatus: 'interrupted',
-						streaming: false,
-						turnDurationMs: duration,
-					});
-				}
-				if (sessionId.current) {
-					updateLastAssistantMeta(sessionId.current, { turnStatus: 'interrupted', turnDurationMs: duration });
-				}
-				setStatus('Interrupted');
-			}
+			if (action === 'interrupt' && sessionId.current) abortSession(sessionId.current);
 			return;
 		}
 		if (key.name === 'up' || key.name === 'down') {

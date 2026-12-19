@@ -210,9 +210,6 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		if (typeof fn === 'function') sessionState.setMessagesIn(id, fn);
 		else sessionState.set(id, { messages: fn });
 	};
-	const updateMessage = (msgId: string, patch: Partial<ChatMessage>) => {
-		sessionState.updateMessageIn(sessionState.activeSessionId || '', msgId, patch);
-	};
 	const setStatus = (s: string | ((prev: string) => string)) => {
 		const id = sessionState.activeSessionId || '';
 		const current = sessionState.getState(id);
@@ -282,8 +279,6 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		onAbort: () => void;
 	} | null>(null);
 	const isStreamingRef = useRef(false);
-	const currentTurnStartRef = useRef<number | null>(null);
-	const currentTurnMsgIdRef = useRef<string | null>(null);
 	const snapshotManager = useLazyRef(() => new SnapshotManager({ workdir: process.cwd() }));
 	const promptHistoryService = useLazyRef(() => new PromptHistoryService());
 	const updatePromptPosition = useCallback((pos: { top: number; left: number; width: number }) => {
@@ -507,7 +502,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 	// --- Hooks (order matters for ref lifecycle) ---
 
 
-	const { agentsMapRef, getOrCreateAgent, refreshAgents, restoreSessionHistory, abortSession, removeSessionAgent, getPromptEstimate, recordContextUsage } = useAgent({
+	const { agentsMapRef, getOrCreateAgent, refreshAgents, restoreSessionHistory, removeSessionAgent, getPromptEstimate, recordContextUsage } = useAgent({
 		securityRef,
 		securityConfig,
 		enqueuePermission,
@@ -696,7 +691,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		return () => { cancelled = true; };
 	}, [runtimeRevision]);
 
-	const { handleSubmit, executeResolvedCommand, updateLastAssistantMeta } = useChatSubmit({
+	const { handleSubmit, executeResolvedCommand, cancelTurn } = useChatSubmit({
 		sessionStore,
 		sessionManager,
 		sessionState,
@@ -705,8 +700,6 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		securityRef,
 		snapshotManager,
 		isStreamingRef,
-		currentTurnStartRef,
-		currentTurnMsgIdRef,
 		revertPoint,
 		getOrCreateAgent,
 		getPromptEstimate,
@@ -836,7 +829,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		const timer = setTimeout(destroy, 2000);
 		void (async () => {
 			try {
-				if (id && isStreamingRef.current) abortSession(id);
+				if (id) cancelTurn(id);
 			} catch { /* shutdown never throws */ }
 			try { await shutdownAllServers(); } catch { /* ignore */ }
 			try { sessionStore.current.close(); } catch { /* ignore */ }
@@ -851,7 +844,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 			clearTimeout(timer);
 			destroy();
 		});
-	}, [renderer, abortSession]);
+	}, [renderer, cancelTurn]);
 
 	shutdownRef.current = shutdown;
 	if (!exitGateRef.current) {
@@ -1009,8 +1002,6 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		isStreamingRef,
 		onCtrlC: () => exitGateRef.current?.ctrlC(),
 		onCtrlD: () => exitGateRef.current?.ctrlD(),
-		currentTurnStartRef,
-		currentTurnMsgIdRef,
 		revertPoint,
 		revertedMessagesRef,
 		runRedo,
@@ -1045,7 +1036,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		securityRef,
 		promptBarRef,
 		sessionId,
-		abortSession,
+		abortSession: cancelTurn,
 		promptTextareaRef,
 		setShowCmd,
 		setCmdFilter,
@@ -1058,8 +1049,6 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		setMessages,
 		setStatus,
 		setThinkingEffort,
-		updateMessage,
-		updateLastAssistantMeta,
 		execCmd,
 		handleCycleVariant,
 	});

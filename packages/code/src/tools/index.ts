@@ -222,6 +222,7 @@ function wrapExecute(tool: SpectraTool, security: SecurityManager, cwd: string):
 			}
 		}
 
+		ctx.signal?.throwIfAborted();
 		const backgroundable = (tool.name === 'shell' || tool.name === 'bash')
 			&& Boolean(ctx.sessionId)
 			&& (loadConfig(cwd).tasks?.autoBackground?.onUserMessage ?? true);
@@ -347,10 +348,12 @@ export function spectraToolToAgentTool(specTool: SpectraTool, security?: Securit
 		parameters: specTool.parameters,
 		promptGuidelines: specTool.promptGuidelines,
 		execute: async (args, ctx) => {
+			ctx.signal?.throwIfAborted();
 			const before = await workspacePluginHost(cwd).runToolBefore({ toolName: specTool.name, args: args as Record<string, unknown>, sessionId: ctx.sessionId });
 			if (before.block) {
 				return { content: [{ type: 'text', text: before.reason ?? `Blocked by plugin hook: ${specTool.name}` }], isError: true };
 			}
+			ctx.signal?.throwIfAborted();
 			let result = await execute(args, ctx);
 			const after = await workspacePluginHost(cwd).runToolAfter({
 				toolName: specTool.name,

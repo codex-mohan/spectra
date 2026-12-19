@@ -79,3 +79,7 @@ Subagents refresh workspace-only [memory](memory-tool.md) for each model request
 - Retry is limited to one retry for transport-style failures with no committed assistant output.
 
 Task cards show per-job runtime, current activity and token counters from the child event stream. Runtime meters are process-local and do not issue database writes on each delta.
+
+## Turn cancellation
+
+Interrupting the parent cancels queued and running foreground tasks, including pending retries. Explicit background jobs remain under job control.

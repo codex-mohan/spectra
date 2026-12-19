@@ -81,11 +81,12 @@ export class SnapshotManager {
 
 	// ─── File-based locking ───────────────────────────────────────────
 
-	private acquireLock(): void {
+	private async acquireLock(signal?: AbortSignal): Promise<void> {
 		const dir = dirname(this.lockPath);
 		if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 		const start = Date.now();
 		while (true) {
+			signal?.throwIfAborted();
 			try {
 				const fd = require('fs').openSync(this.lockPath, 'wx');
 				require('fs').closeSync(fd);
@@ -103,9 +104,7 @@ export class SnapshotManager {
 				if (Date.now() - start > 10_000) {
 					throw new Error('Could not acquire snapshot lock after 10s');
 				}
-				// Busy-wait 50ms
-				const end = Date.now() + 50;
-				while (Date.now() < end) { /* spin */ }
+				await new Promise(resolve => setTimeout(resolve, 50));
 			}
 		}
 	}
@@ -114,8 +113,8 @@ export class SnapshotManager {
 		try { unlinkSync(this.lockPath); } catch {}
 	}
 
-	private async withLock<T>(fn: () => Promise<T>): Promise<T> {
-		this.acquireLock();
+	private async withLock<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+		await this.acquireLock(signal);
 		try {
 			return await fn();
 		} finally {
@@ -125,7 +124,7 @@ export class SnapshotManager {
 
 	// ─── Init ─────────────────────────────────────────────────────────
 
-	async init(): Promise<void> {
+	async init(signal?: AbortSignal): Promise<void> {
 		if (this.initialized) return;
 
 		// Check git is available
@@ -146,7 +145,7 @@ export class SnapshotManager {
 				await this.git(['--git-dir', this.gitdir, 'config', 'core.longpaths', 'true']);
 				await this.git(['--git-dir', this.gitdir, 'config', 'core.symlinks', 'true']);
 				await this.git(['--git-dir', this.gitdir, 'config', 'core.fsmonitor', 'false']);
-			});
+			}, signal);
 		}
 
 		this.initialized = true;
@@ -155,16 +154,18 @@ export class SnapshotManager {
 	// ─── Core operations ─────────────────────────────────────────────
 
 	/** Capture current file state → tree hash. */
-	async track(): Promise<string> {
-		await this.init();
+	async track(signal?: AbortSignal): Promise<string> {
+		signal?.throwIfAborted();
+		await this.init(signal);
 		return this.withLock(async () => {
-			await this.add();
+			await this.add(signal);
+			signal?.throwIfAborted();
 			const result = await this.git(this.gitArgs(['write-tree']));
 			if (result.code !== 0) {
 				throw new Error(`git write-tree failed: ${result.stderr}`);
 			}
 			return result.stdout.trim();
-		});
+		}, signal);
 	}
 
 	/** List files changed since a tree hash. */
@@ -275,8 +276,9 @@ export class SnapshotManager {
 	// ─── Internal ─────────────────────────────────────────────────────
 
 	/** Stage all changed/untracked files into the snapshot index. */
-	private async add(): Promise<void> {
+	private async add(signal?: AbortSignal): Promise<void> {
 		await this.sync();
+		signal?.throwIfAborted();
 
 		const quote = ['-c', 'core.longpaths=true', '-c', 'core.quotepath=false', '-c', 'core.symlinks=true'];
 
@@ -309,8 +311,13 @@ export class SnapshotManager {
 
 		// Filter out large untracked files
 		const large = new Set<string>();
-		for (const f of allow) {
-			if (!tracked.includes(f)) {
+		const trackedSet = new Set(tracked);
+		for (const [index, f] of allow.entries()) {
+			if (index % 64 === 0) {
+				await new Promise<void>(resolve => setImmediate(resolve));
+				signal?.throwIfAborted();
+			}
+			if (!trackedSet.has(f)) {
 				try {
 					const stat = require('fs').statSync(resolve(this.workdir, f));
 					if (stat.size > MAX_FILE_SIZE) large.add(f);

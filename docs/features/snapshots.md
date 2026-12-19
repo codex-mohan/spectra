@@ -7,8 +7,8 @@
 - Entry: `packages/code/src/services/snapshot-manager.ts` — shadow repo setup, tree capture, change detection, restore, per-file revert, unified diff, prune.
 - Collaborators:
   - `packages/code/src/tui/app.tsx:262` — creates one `SnapshotManager({ workdir: process.cwd() })` per app instance.
-  - `packages/code/src/tui/hooks/use-chat-submit.ts:409-417` — captures `track()` before running an agent turn.
-  - `packages/code/src/tui/hooks/use-chat-submit.ts:544-571` — computes `patch()` after the assistant turn, stores `{ hash, files }` in the assistant message's `metadata.patch`.
+  - `packages/code/src/tui/hooks/use-chat-submit.ts` — captures a shared baseline before the first tool other than read, glob or grep.
+  - `packages/code/src/tui/hooks/use-chat-submit.ts` — computes `patch()` asynchronously after event consumption, stores `{ hash, files }` in the assistant message's `metadata.patch`.
   - `packages/code/src/tui/hooks/use-revert.ts` — collects patches for removed messages, reverts files, and restores a pre-revert tree on redo.
   - `packages/code/src/tui/app.tsx:1418-1441` — message-controls actions (`Revert`, `Redo`) that call the hook.
   - `packages/code/src/tui/hooks/use-app-keyboard.ts:269-275` — `Ctrl+Y` triggers redo while a revert point exists.
@@ -42,12 +42,12 @@
 
 1. The constructor hashes the resolved `workdir` (SHA-256, first 12 hex characters) and derives `gitdir` and `lockPath` (`snapshot-manager.ts:65-71`).
 2. `init()` optionally creates the shadow dir under the lock, then sets `core.autocrlf=false`, `core.longpaths=true`, `core.symlinks=true`, `core.fsmonitor=false` (`:128-156`).
-3. Before an agent turn, `track()` acquires the lock, calls the private `add()`, and runs `git write-tree` (`:158-169`).
+3. Before the first potentially mutating tool, `track(signal)` acquires the lock, calls the private `add()`, and runs `git write-tree` (`:158-169`).
 4. `add()` first calls `sync()`, which copies the workspace repository's `.git/info/exclude` into the shadow repo's `info/exclude`; with no workspace `.git`, the exclude file is written empty (`:330-348`).
 5. `add()` then lists modified tracked files (`diff-files`) and untracked non-ignored files (`ls-files --others --exclude-standard`), removes newly ignored entries from the index, skips untracked files larger than 2 MB, and stages the rest with `git add --all --sparse --pathspec-from-file=-` (`:278-325`).
 6. Ignore filtering shells out to the **workspace** repository: `git --git-dir <workdir>/.git check-ignore --no-index` (`:350-370`). Without a workspace `.git`, nothing is treated as ignored.
 7. After the turn, `patch(preHash)` stages again and runs `git diff --cached --name-only <hash>`; a non-zero exit yields `{ hash, files: [] }` instead of throwing (`:171-192`).
-8. The TUI stores that patch in the assistant message metadata; no patch is stored when the file list is empty (`use-chat-submit.ts:544-563`).
+8. The diff runs asynchronously. Until it finishes, the patch is unavailable to revert. The TUI stores it in the last completed assistant message metadata; no patch is stored when the file list is empty (`use-chat-submit.ts:544-563`).
 9. Revert collects patches from every message being removed, captures a fresh tree first (for redo), then calls `revert(patches)` (`use-revert.ts:47-96`).
 10. `revert` keeps the **earliest** patch per file. If `git ls-tree <hash>` lists the file, it is restored with `git checkout <hash> -- <file>`; otherwise the file is unlinked (`:209-254`).
 11. Redo calls `restore(preRevertHash)`, which runs `git read-tree <hash>` then `git checkout-index -a -f` (`:194-207`).
@@ -57,7 +57,7 @@
 
 - The shadow repo persists across restarts under the global data dir, keyed by working directory, not by session.
 - Message metadata in `sessions.db` holds the only per-turn tree hash and file list; deleting sessions loses the mapping but leaves snapshot objects behind.
-- A file lock (`wx` open of `<workdirHash>.lock`) serializes snapshot operations; locks older than 60 s are unlinked as stale, and acquisition fails after 10 s of retrying (`:84-125`).
+- A file lock (`wx` open of `<workdirHash>.lock`) serializes snapshot operations; locks older than 60 s are unlinked as stale, and acquisition fails after 10 s of retrying with asynchronous 50 ms waits (`:84-125`).
 - Nothing prunes unreferenced trees automatically; `gc` is never scheduled.
 
 ## Security

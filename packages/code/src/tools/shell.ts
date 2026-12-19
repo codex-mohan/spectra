@@ -116,6 +116,7 @@ Be careful with destructive commands — seek permission for rm -rf, sudo, etc.`
 				const isPwsh = /^pwsh(\.exe)?$/i.test(shell) || /^powershell(\.exe)?$/i.test(shell);
 				const effectiveTimeout = Math.min(timeout ?? DEFAULT_TIMEOUT, 60 * 60 * 1000);
 				const startTime = Date.now();
+				ctx.signal?.throwIfAborted();
 				const onUpdate = ctx.onUpdate;
 
 
@@ -145,11 +146,12 @@ Be careful with destructive commands — seek permission for rm -rf, sudo, etc.`
 				let resolved = false;
 				let forceKillTimer: ReturnType<typeof setTimeout> | undefined;
 				let lastUpdate = 0;
-
+				let updateTimer: ReturnType<typeof setTimeout> | undefined;
 
 				const finalize = (result: ToolResult<ShellDetails>) => {
 					if (resolved) return;
 					resolved = true;
+					clearTimeout(updateTimer);
 					if (forceKillTimer) clearTimeout(forceKillTimer);
 					if (result.details) {
 						const wallTimeMs = Date.now() - startTime;
@@ -162,6 +164,7 @@ Be careful with destructive commands — seek permission for rm -rf, sudo, etc.`
 				const kill = () => {
 					if (killed) return;
 					killed = true;
+					clearTimeout(updateTimer);
 					if (!proc.pid) return;
 					killProcess(proc.pid);
 
@@ -210,37 +213,29 @@ Be careful with destructive commands — seek permission for rm -rf, sudo, etc.`
 					}
 				}
 
-				// Streams may not exist for some shell configurations
-				if (proc.stdout) {
-					proc.stdout.on('data', (chunk: Buffer) => {
-						stdout += chunk.toString('utf-8');
-						if (onUpdate) {
-							const now = Date.now();
-							if (now - lastUpdate >= UPDATE_MIN_INTERVAL_MS) {
-								lastUpdate = now;
-								onUpdate({
-									content: [{ type: 'text', text: previewText(stdout + (stderr ? '\n' + stderr : '')) }],
-									details: { exitCode: 0, command },
-								});
-							}
-						}
+				const publish = () => {
+					updateTimer = undefined;
+					if (!onUpdate || resolved || killed) return;
+					lastUpdate = Date.now();
+					onUpdate({
+						content: [{ type: 'text', text: previewText(stdout + (stderr ? '\n' + stderr : '')) }],
+						details: { exitCode: 0, command },
 					});
-				}
-				if (proc.stderr) {
-					proc.stderr.on('data', (chunk: Buffer) => {
-						stderr += chunk.toString('utf-8');
-						if (onUpdate) {
-							const now = Date.now();
-							if (now - lastUpdate >= UPDATE_MIN_INTERVAL_MS) {
-								lastUpdate = now;
-								onUpdate({
-									content: [{ type: 'text', text: previewText(stdout + (stderr ? '\n' + stderr : '')) }],
-									details: { exitCode: 0, command },
-								});
-							}
-						}
-					});
-				}
+				};
+				const scheduleUpdate = () => {
+					if (!onUpdate || updateTimer || resolved || killed) return;
+					const remaining = UPDATE_MIN_INTERVAL_MS - (Date.now() - lastUpdate);
+					if (remaining <= 0) publish();
+					else updateTimer = setTimeout(publish, remaining);
+				};
+				proc.stdout?.on('data', (chunk: Buffer) => {
+					stdout += chunk.toString('utf-8');
+					scheduleUpdate();
+				});
+				proc.stderr?.on('data', (chunk: Buffer) => {
+					stderr += chunk.toString('utf-8');
+					scheduleUpdate();
+				});
 
 				proc.once('exit', (code, signal) => {
 					clearTimeout(timeoutId);
@@ -248,7 +243,7 @@ Be careful with destructive commands — seek permission for rm -rf, sudo, etc.`
 						ctx.signal.removeEventListener('abort', kill);
 					}
 
-					if (onUpdate) {
+					if (onUpdate && !killed && !resolved) {
 						const combined = stdout + (stderr ? '\n' + stderr : '');
 						onUpdate({
 							content: [{ type: 'text', text: previewText(combined) }],

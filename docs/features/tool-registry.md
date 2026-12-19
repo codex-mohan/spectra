@@ -106,3 +106,7 @@
 - `docs/features/permissions.md` — ruleset semantics and approval flow.
 - `docs/features/read.md`, `docs/features/write.md`, `docs/features/edit.md`, `docs/features/hashline.md` — the file tools built here.
 - `docs/features/custom-tools.md`, `docs/features/mcp-client.md`, `docs/features/subagents.md` — alternate tool sources.
+
+## Turn cancellation
+
+Tool dispatch checks the turn signal before plugin hooks, after the before-hook and after permission checks. An interrupted tool waiting for approval cannot start execution when approval arrives.

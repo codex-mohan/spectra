@@ -211,6 +211,7 @@ export function useAgent(deps: UseAgentDeps) {
 			customProviders: Record<string, CustomProviderConfig>,
 			thinkingEffort: string | undefined,
 			history?: Message[],
+			signal?: AbortSignal,
 		) => {
 			if (!selectedModel || !provider) return null;
 
@@ -225,6 +226,12 @@ export function useAgent(deps: UseAgentDeps) {
 			});
 
 			// --- Existing agent for this session ---
+			// Discard the cancelled SDK history even if the provider finishes
+			// before the next prompt. Only the persisted transcript is trusted.
+			signal?.throwIfAborted();
+			signal?.addEventListener('abort', () => {
+				agentsMapRef.current.delete(sessionKey);
+			}, { once: true });
 			const existing = agentsMapRef.current.get(sessionKey);
 			if (existing) {
 				// While streaming, return as-is — steering handles queued messages
@@ -236,6 +243,7 @@ export function useAgent(deps: UseAgentDeps) {
 				const runtimeConfig = await resolveAgentConfig(
 					sessionId, selectedModel, provider, selectedAgent, customProviders, thinkingEffort,
 				);
+				signal?.throwIfAborted();
 				const fingerprint = runtimeFingerprint(runtimeConfig);
 				if (agentConfigFingerprintsRef.current.get(sessionKey) === fingerprint) return existing;
 				try {
@@ -255,6 +263,7 @@ export function useAgent(deps: UseAgentDeps) {
 				sessionId, selectedModel, provider, selectedAgent, customProviders, thinkingEffort,
 			);
 
+			signal?.throwIfAborted();
 			const transformContext = createTransformContextFn(
 				() => compactionModelsRef.current.get(sessionKey) ?? null,
 				(p: string) => getAuthKey(p),
@@ -349,12 +358,6 @@ export function useAgent(deps: UseAgentDeps) {
 		[getOrCreateAgent],
 	);
 
-	// Abort a specific session's active run.
-	const abortSession = useCallback((sessionId: string) => {
-		const key = `${sessionId}:session`;
-		agentsMapRef.current.get(key)?.abort();
-	}, []);
-
 	const recordContextUsage = useCallback((sessionId: string, assistant: AssistantMessage) => {
 		const key = `${sessionId}:session`;
 		const prepared = preparedContextRef.current.get(key);
@@ -392,7 +395,6 @@ export function useAgent(deps: UseAgentDeps) {
 		getOrCreateAgent,
 		refreshAgents,
 		restoreSessionHistory,
-		abortSession,
 		removeSessionAgent,
 		getPromptEstimate: (id: string) => {
 			const snapshot = preparedContextRef.current.get(id + ':session');
