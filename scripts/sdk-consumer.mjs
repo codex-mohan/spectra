@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import { AssistantMessageEventStream, EventStream, registerProvider, stream } from '@mohanscodex/spectra-ai';
 import {
 	Agent,
+	RunBudget,
 	ToolRegistry,
 	defineTool,
 	estimateTotalTokens,
+	runSubagent,
+	selectModel,
 	textResult,
 	toolsFromMcp,
+	withModelFallback,
 	withToolPolicy,
 } from '@mohanscodex/spectra-agent';
 import { z } from 'zod';
@@ -51,6 +55,61 @@ const agent = new Agent(base);
 assert.equal((await agent.generate('calculate')).text, '144');
 assert.equal(calls, 1);
 assert.equal(requests[0].context.systemPrompt, base.instructions);
+
+const routeModels = [
+	{ provider: 'fixture', id: 'small', name: 'Small', api: 'fixture' },
+	{ provider: 'fixture', id: 'large', name: 'Large', api: 'fixture', tools: true, contextWindow: 128000 },
+];
+assert.equal(selectModel(routeModels, { tools: true }).id, 'large');
+assert.throws(() => selectModel(routeModels, {
+	tools: true,
+	preferred: { provider: 'fixture', id: 'small' },
+}), /No compatible model/);
+const fallbackBudget = new RunBudget({ maxAttempts: 2 });
+let fallbackCalls = 0;
+const routed = await withModelFallback(routeModels, async current => {
+	fallbackCalls += 1;
+	if (current.id === 'small') throw Object.assign(new Error('temporary'), { status: 503 });
+	return current.id;
+	}, { budget: fallbackBudget });
+assert.equal(routed, 'large');
+assert.equal(fallbackCalls, 2);
+assert.equal(fallbackBudget.snapshot().attempts, 2);
+let committedRoutes = 0;
+await assert.rejects(() => withModelFallback(routeModels, async (_current, commit) => {
+	committedRoutes += 1;
+	commit();
+	throw Object.assign(new Error('partial response failed'), { status: 503 });
+}), /partial response failed/);
+assert.equal(committedRoutes, 1);
+
+let budgetProviderCalls = 0;
+registerProvider({
+	name: 'sdk-budget',
+	stream(model) {
+		budgetProviderCalls += 1;
+		const message = {
+			role: 'assistant', provider: model.provider, model: model.id, timestamp: 1,
+			content: [{ type: 'text', text: 'budgeted' }], stopReason: 'stop',
+			usage: { input: 15, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 25 },
+		};
+		const events = new AssistantMessageEventStream();
+		events.push({ type: 'start', partial: message });
+		events.push({ type: 'done', reason: 'stop', message });
+		events.end(message);
+		return events;
+	},
+});
+const sharedLedger = new RunBudget({ maxTokens: 20 });
+const cappedAgent = new Agent({ model: 'sdk-budget/budget', budget: sharedLedger });
+for await (const _event of cappedAgent.run('budget')) {}
+assert.equal(budgetProviderCalls, 1);
+assert.match(cappedAgent.errorMessage, /Run budget exceeded: maxTokens \(20\)/);
+assert.deepEqual(sharedLedger.snapshot().tokens, 25);
+const cappedChild = await runSubagent({ model: 'sdk-budget/budget', budget: sharedLedger }, 'blocked');
+assert.equal(cappedChild.aborted, true);
+assert.match(cappedChild.error, /Budget exceeded: maxTokens \(20\)/);
+assert.equal(budgetProviderCalls, 1);
 
 const policyEvents = [];
 let guardedExecutions = 0;

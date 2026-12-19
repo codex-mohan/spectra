@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { getProvider, getProviderEnvApiKey, initProviders, stream } from '@mohanscodex/spectra-ai';
 import type { AssistantMessage, Context, Message, Model, ToolResultMessage, Usage } from '@mohanscodex/spectra-ai';
+import { BudgetExceededError, type RunBudget } from './limits.js';
 
 const DEFAULT_RESERVE_TOKENS = 16_384;
 const DEFAULT_KEEP_RECENT_TOKENS = 20_000;
@@ -41,6 +42,8 @@ export interface CompactionOptions extends CompactionCallbacks {
 	pruneToolOutputs?: boolean;
 	/** Use an explicit secondary model instead of the session model. */
 	summaryModel?: Model;
+	/** Shared ledger charged for provider summary attempts, tokens, cost and deadline. */
+	budget?: RunBudget;
 	/** Supply a local or custom summarizer instead of making a provider call. */
 	summarize?: (request: SummaryRequest) => string | Promise<string>;
 	/** Restore a trusted checkpoint only if it matches the source transcript. */
@@ -417,6 +420,7 @@ async function generateSummary(
 	}
 	if (!apiKey) throw new Error('Compaction unavailable without credentials for ' + model.provider);
 	if (request.signal?.aborted) return '';
+	options.budget?.attempt(model);
 	if (!getProvider(model.provider)) initProviders();
 	const events = stream(
 		model,
@@ -427,10 +431,12 @@ async function generateSummary(
 	for await (const event of events) {
 		if (event.type === 'error') {
 			options.onUsage?.(event.error.usage, model);
+			options.budget?.record(event.error.usage, model);
 			throw new Error(event.error.errorMessage ?? 'Compaction provider failed');
 		}
 		if (event.type === 'done') {
 			options.onUsage?.(event.message.usage, model);
+			options.budget?.record(event.message.usage, model);
 			if (event.reason !== 'stop') throw new Error('Incomplete compaction summary: ' + event.reason);
 			const text = event.message.content.map(block => block.type === 'text' ? block.text : '').join('');
 			return text || summary;
@@ -535,6 +541,7 @@ export function createTransformContextFn(
 			}
 			return reduced;
 		} catch (error) {
+		if (error instanceof BudgetExceededError) throw error;
 			options.onError?.(error);
 			return active;
 		}

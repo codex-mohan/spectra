@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { Model, AssistantMessage, AssistantMessageEvent } from '@mohanscodex/spectra-ai';
 import { AssistantMessageEventStream, registerProvider } from '@mohanscodex/spectra-ai';
 import type { AgentEvent } from '../types.js';
+import { RunBudget } from '../limits.js';
 
 const parentModel: Model = {
 	id: 'claude-sonnet-4-20250514',
@@ -363,6 +364,23 @@ describe('runSubagent', () => {
 		);
 
 		expect(result.aborted).toBe(true);
+	});
+
+	it('shares an explicit ledger across child runs and counts late usage', async () => {
+		registerProvider(createMockProvider('test-provider', [
+			[createTextMessage('first child')],
+			[createTextMessage('second child')],
+		]));
+		const shared = new RunBudget({ maxTokens: 50 });
+
+		const first = await runSubagent({ model: parentModel, budget: shared }, 'one');
+		expect(first).toMatchObject({ text: 'first child', aborted: false });
+		expect(shared.snapshot()).toMatchObject({ attempts: 1, tokens: 30 });
+
+		const second = await runSubagent({ model: parentModel, budget: shared }, 'two');
+		expect(second.aborted).toBe(true);
+		expect(second.error).toContain('Budget exceeded: maxTokens (50)');
+		expect(shared.snapshot()).toMatchObject({ attempts: 2, tokens: 60 });
 	});
 
 	it('should return error when the agent fails', async () => {

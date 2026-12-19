@@ -45,6 +45,21 @@ describe('RunBudget', () => {
 		expect(root.snapshot().tokens).toBe(2400);
 	});
 
+	it('reserves parallel tool calls atomically without charging a refused batch', () => {
+		const shared = new RunBudget({ maxToolCalls: 2 });
+		const first = shared.child();
+		first.toolCalls(2);
+		const second = shared.child();
+		expect(() => second.toolCalls(1)).toThrow(/maxToolCalls/);
+		expect(first.snapshot().toolCalls).toBe(2);
+		expect(second.snapshot().toolCalls).toBe(0);
+		expect(shared.snapshot().toolCalls).toBe(2);
+
+		const child = new RunBudget({ maxToolCalls: 3 }).child({ maxToolCalls: 1 });
+		expect(() => child.toolCalls(2)).toThrow(/maxToolCalls/);
+		expect(child.snapshot().toolCalls).toBe(0);
+	});
+
 	it('rejects unknown prices for strict spending limits and honors reported charges', () => {
 		const root = new RunBudget({ maxCost: 1 });
 		expect(() => root.child().attempt(small)).toThrow(/unknown price/);
@@ -127,5 +142,16 @@ describe('model routes', () => {
 		});
 		await expect(withModelFallback([small, large], action)).rejects.toBe(transient);
 		expect(action).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not route after a partial response commits and still charges the attempt', async () => {
+		const budget = new RunBudget({ maxAttempts: 4 });
+		const streamedPartial = vi.fn(async (_model: Model, commit: () => void) => {
+			commit();
+			throw transient;
+		});
+		await expect(withModelFallback([small, large], streamedPartial, { budget })).rejects.toBe(transient);
+		expect(streamedPartial).toHaveBeenCalledTimes(1);
+		expect(budget.snapshot().attempts).toBe(1);
 	});
 });

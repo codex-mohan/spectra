@@ -1,5 +1,6 @@
 import { createAgentCompaction, inspectContextBudget } from './compaction.js';
 import { AgentMemory, memoryByteBudget } from './memory.js';
+import { BudgetExceededError, RunBudget, canRetryRequest, type RunLimits } from './limits.js';
 import type {
 	Model,
 	StreamOptions,
@@ -270,6 +271,9 @@ export class Agent {
 	private _runMaxTurns?: number;
 	private _runContextMessages?: readonly ContextMessage[];
 	private _runStreamOptions?: StreamOptions;
+	private budgetConfig?: RunBudget | RunLimits;
+	private _runBudget?: RunBudget;
+	private _budgetError?: BudgetExceededError;
 
 	constructor(config: AgentConfig) {
 		this.model = resolveModel(config.model, { validateProvider: false });
@@ -374,8 +378,20 @@ export class Agent {
 		this._runMaxTurns = undefined;
 		this._runContextMessages = undefined;
 		this._runStreamOptions = undefined;
+		this._runBudget = undefined;
+		this._budgetError = undefined;
 		this.steeringQueue.clear();
 		this.followUpQueue.clear();
+	}
+
+	private resolveRunBudget(override?: RunBudget): RunBudget | undefined {
+		if (override) return override;
+		if (!this.budgetConfig) return undefined;
+		return this.budgetConfig instanceof RunBudget ? this.budgetConfig : new RunBudget(this.budgetConfig);
+	}
+
+	private throwIfBudgetStopped(): void {
+		if (this._budgetError) throw this._budgetError;
 	}
 
 	async *run(
@@ -412,6 +428,39 @@ export class Agent {
 		this._runMaxTurns = options?.maxTurns;
 		this._runContextMessages = options?.contextMessages;
 		this._runStreamOptions = options?.streamOptions;
+		const runBudget = this.resolveRunBudget(options?.budget);
+		this._runBudget = runBudget;
+		this._budgetError = undefined;
+		let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+		const stopForBudget = (error: BudgetExceededError) => {
+			if (!this._budgetError) this._budgetError = error;
+			if (!controller.signal.aborted) controller.abort(error);
+		};
+		const scheduleBudgetDeadline = (): void => {
+			if (!runBudget || controller.signal.aborted) return;
+			const remaining = runBudget.remainingMs();
+			if (remaining === undefined) return;
+			budgetTimer = setTimeout(() => {
+				try {
+					runBudget.check();
+				} catch (error) {
+					if (error instanceof BudgetExceededError) {
+						stopForBudget(error);
+						return;
+					}
+				}
+				scheduleBudgetDeadline();
+			}, Math.max(1, remaining));
+		};
+		if (runBudget) {
+			try {
+				runBudget.check();
+			} catch (error) {
+				if (error instanceof BudgetExceededError) stopForBudget(error);
+				else throw error;
+			}
+			scheduleBudgetDeadline();
+		}
 
 		for (const msg of userMessages) {
 			this._messages.push(msg);
@@ -426,13 +475,16 @@ export class Agent {
 		await emit({ type: 'turn_start' });
 
 		// Start runLoop fire-and-forget so we can yield events progressively
-		const runPromise = this.runLoop(emit)
+		const runPromise = this.runLoop(emit, runBudget)
 			.catch(async (err) => {
-				this._errorMessage = err instanceof Error ? err.message : String(err);
+				const failure = this._budgetError ?? err;
+				if (failure instanceof BudgetExceededError) this._budgetError = failure;
+				this._errorMessage = failure instanceof Error ? failure.message : String(failure);
 				// Safety net: always emit agent_end so the generator doesn't hang
 				await emit({ type: 'agent_end', messages: this._messages });
 			})
 			.finally(() => {
+				if (budgetTimer) clearTimeout(budgetTimer);
 				this._isStreaming = false;
 				this._streamingMessage = undefined;
 				this._pendingToolCalls = new Set();
@@ -440,6 +492,8 @@ export class Agent {
 				this._runMaxTurns = undefined;
 				this._runContextMessages = undefined;
 				this._runStreamOptions = undefined;
+				this._runBudget = undefined;
+				this._budgetError = undefined;
 			});
 
 		try {
@@ -480,6 +534,7 @@ export class Agent {
 		}
 		const attempts = Math.max(0, options.schemaRetries ?? 1);
 		let lastError: Error | undefined;
+		const runBudget = this.resolveRunBudget(options.budget);
 		for (let attempt = 0; attempt <= attempts; attempt++) {
 			const contextMessages = [
 				...(options.contextMessages ?? []),
@@ -493,6 +548,7 @@ export class Agent {
 				{
 					signal: options.signal,
 					maxTurns: options.maxTurns,
+					...(runBudget ? { budget: runBudget } : {}),
 					contextMessages,
 					streamOptions: responseFormat
 						? { ...options.streamOptions, responseFormat }
@@ -562,7 +618,7 @@ export class Agent {
 		return result;
 	}
 
-	private async runLoop(emit: EmitFn): Promise<void> {
+	private async runLoop(emit: EmitFn, budget?: RunBudget): Promise<void> {
 		let turns = 0;
 
 		while (!this.abortController?.signal.aborted) {
@@ -572,6 +628,8 @@ export class Agent {
 				this._errorMessage = `Reached turn limit (${maxTurns}). Continue the conversation to keep going.`;
 				break;
 			}
+			this.throwIfBudgetStopped();
+			budget?.turn();
 			if (turns > 0) {
 				await emit({ type: 'turn_start' });
 			}
@@ -612,20 +670,28 @@ export class Agent {
 
 			const compaction = this.contextOptions?.compaction;
 			if (compaction) {
-				const config = compaction === true ? {} : compaction;
-				this.compact ??= createAgentCompaction(config, () => this.model,
+				const baseConfig = compaction === true ? {} : compaction;
+				const self = this;
+				this.compact ??= createAgentCompaction({
+					...baseConfig,
+					get budget() {
+						return baseConfig.budget ?? self._runBudget;
+					},
+				}, () => this.model,
 					async provider => (await this.getApiKeyFn?.(provider))
 						?? (provider === this.model.provider ? this._runStreamOptions?.apiKey ?? this.streamOptions?.apiKey : undefined),
 					() => {
-						const fixed = inspectContextBudget(this.buildContext([]), { countTokens: config.countTokens }).fixed;
-						const window = config.contextWindow ?? this.model.contextWindow;
+						const fixed = inspectContextBudget(this.buildContext([]), { countTokens: baseConfig.countTokens }).fixed;
+						const window = baseConfig.contextWindow ?? this.model.contextWindow;
 						return fixed + (this.memory ? Math.ceil(memoryByteBudget(window) / 4) : 0);
 					}, () => this._runStreamOptions?.maxTokens ?? this.streamOptions?.maxTokens);
 				ctxMessages = await this.compact(ctxMessages, this.abortController!.signal);
+				this.throwIfBudgetStopped();
 				if (this.abortController?.signal.aborted) break;
 			}
 			if (this.memory) {
 				ctxMessages = await this.memory.prepare(ctxMessages, this.model.contextWindow, this.abortController!.signal);
+				this.throwIfBudgetStopped();
 				if (this.abortController?.signal.aborted) break;
 			}
 			let context = this.buildContext(ctxMessages);
@@ -676,10 +742,13 @@ export class Agent {
 
 			let assistantMessage: AssistantMessage;
 			try {
-				assistantMessage = await this.streamAssistantResponse(context, opts, emit);
+				assistantMessage = await this.streamAssistantResponse(context, opts, emit, budget);
+				this.throwIfBudgetStopped();
 			} catch (err) {
-				this._errorMessage = err instanceof Error ? err.message : String(err);
-				const errorMsg = this.createErrorMessage(err);
+				const failure = this._budgetError ?? err;
+				if (failure instanceof BudgetExceededError) this._budgetError = failure;
+				this._errorMessage = failure instanceof Error ? failure.message : String(failure);
+				const errorMsg = this.createErrorMessage(failure);
 				this._messages.push(errorMsg);
 				await emit({ type: 'message_start', message: errorMsg });
 				await emit({ type: 'message_end', message: errorMsg });
@@ -697,6 +766,7 @@ export class Agent {
 
 			if (toolCalls.length === 0) {
 				await emit({ type: 'turn_end', message: assistantMessage, toolResults: [] });
+				this.throwIfBudgetStopped();
 				if (this.pauseRequested) {
 					this.pauseRequested = false;
 					await emit({ type: 'agent_end', messages: this._messages, paused: true });
@@ -716,6 +786,8 @@ export class Agent {
 					? await this.executeToolCallsSequential(toolCalls, assistantMessage, emit)
 					: await this.executeToolCallsParallel(toolCalls, assistantMessage, emit);
 
+			this.throwIfBudgetStopped();
+			budget?.check();
 			await emit({ type: 'turn_end', message: assistantMessage, toolResults });
 			if (this.pauseRequested) {
 				this.pauseRequested = false;
@@ -730,6 +802,8 @@ export class Agent {
 			}
 		}
 
+		this.throwIfBudgetStopped();
+		budget?.check();
 		await emit({ type: 'agent_end', messages: this._messages });
 	}
 
@@ -769,23 +843,36 @@ export class Agent {
 		context: Context,
 		opts: StreamOptions,
 		emit: EmitFn,
+		budget?: RunBudget,
 	): Promise<AssistantMessage> {
 		// Apply convertToLlm hook if provided
 		if (this.convertToLlmFn) {
 			context.messages = await this.convertToLlmFn(context.messages);
 		}
 
-		return this.streamWithRetry(context, opts, emit);
+		return this.streamWithRetry(context, opts, emit, budget);
 	}
 
-	private async streamWithRetry(context: Context, opts: StreamOptions, emit: EmitFn): Promise<AssistantMessage> {
+	private async streamWithRetry(context: Context, opts: StreamOptions, emit: EmitFn, budget?: RunBudget): Promise<AssistantMessage> {
 		const maxRetries = 3;
 		let lastError: Error | undefined;
 
 		for (let attempt = 0; attempt <= maxRetries; attempt++) {
+			let committed = false;
 			try {
-				return await this.doStream(context, opts, emit);
+				this.throwIfBudgetStopped();
+				budget?.attempt(this.model);
+				const message = await this.doStream(context, opts, emit, () => {
+					committed = true;
+				});
+				budget?.record(message.usage, this.model);
+				return message;
 			} catch (err) {
+				if (err instanceof BudgetExceededError) {
+					this._budgetError = err;
+					throw err;
+				}
+				if (this._budgetError) throw this._budgetError;
 				lastError = err instanceof Error ? err : new Error(String(err));
 
 				if (this._streamingMessage && this._messages[this._messages.length - 1] === this._streamingMessage) {
@@ -801,9 +888,15 @@ export class Agent {
 					);
 					throw lastError;
 				}
-				if (!this.isRetryableError(err)) throw lastError;
+				if (committed || !this.isRetryableError(err)) throw lastError;
 
 				if (attempt < maxRetries) {
+					if (!canRetryRequest(lastError, {
+						attempt: attempt + 1,
+						maxAttempts: maxRetries + 1,
+						committed,
+						signal: this.abortController?.signal,
+					})) throw lastError;
 					let delay = Math.min(1000 * Math.pow(2, attempt), this.maxRetryDelayMs) + Math.random() * 1000;
 					let decidedBy: 'default' | 'onRetry' = 'default';
 
@@ -948,7 +1041,12 @@ export class Agent {
 		});
 	}
 
-	private async doStream(context: Context, opts: StreamOptions, emit: EmitFn): Promise<AssistantMessage> {
+	private async doStream(
+		context: Context,
+		opts: StreamOptions,
+		emit: EmitFn,
+		onVisible?: () => void,
+	): Promise<AssistantMessage> {
 		let partialMessage: AssistantMessage | null = null;
 		let addedPartial = false;
 
@@ -964,6 +1062,7 @@ export class Agent {
 					this._streamingMessage = partialMessage;
 					this._messages.push(partialMessage);
 					addedPartial = true;
+					onVisible?.();
 					await emit({ type: 'message_start', message: { ...partialMessage } });
 					break;
 
@@ -980,6 +1079,7 @@ export class Agent {
 						partialMessage = event.partial;
 						this._messages[this._messages.length - 1] = partialMessage;
 						this._streamingMessage = partialMessage;
+						onVisible?.();
 						await emit({ type: 'message_update', message: { ...partialMessage }, assistantMessageEvent: event });
 						if (event.type === 'text_delta' || event.type === 'thinking_delta') {
 							const detection = this.repetitionDetector?.push(
@@ -1003,6 +1103,7 @@ export class Agent {
 						this._messages.push(finalMessage);
 					}
 					if (!addedPartial) {
+						onVisible?.();
 						await emit({ type: 'message_start', message: { ...finalMessage } });
 					}
 					await emit({ type: 'message_end', message: finalMessage });
@@ -1016,6 +1117,7 @@ export class Agent {
 			this._messages[this._messages.length - 1] = finalMessage;
 		} else {
 			this._messages.push(finalMessage);
+			onVisible?.();
 			await emit({ type: 'message_start', message: { ...finalMessage } });
 		}
 		await emit({ type: 'message_end', message: finalMessage });
@@ -1044,9 +1146,12 @@ export class Agent {
 	): Promise<ToolResultMessage[]> {
 		// Phase 1: Prepare all tool calls sequentially (validation + hooks)
 		const prepared = await this.prepareToolCalls(toolCalls, assistantMessage, emit);
+		const executable = prepared.filter(call => !call.blocked).length;
+		if (executable > 0) this._runBudget?.toolCalls(executable);
 
 		// Phase 2: Execute all prepared tool calls in parallel
-		const executed = await Promise.all(prepared.map((p) => this.executePreparedToolCall(p, assistantMessage, emit)));
+		const executed = await Promise.all(prepared.map((p) =>
+			this.executePreparedToolCall(p, assistantMessage, emit, false)));
 
 		return executed;
 	}
@@ -1167,6 +1272,7 @@ export class Agent {
 		prepared: PreparedToolCall,
 		assistantMessage: AssistantMessage,
 		emit: EmitFn,
+		reserveBudget = true,
 	): Promise<ToolResultMessage> {
 		const { toolCall, tool, args, blocked, blockReason, blockedBy, argsTransformed } = prepared;
 
@@ -1188,6 +1294,7 @@ export class Agent {
 			);
 		}
 
+		if (reserveBudget) this._runBudget?.toolCall();
 		let toolResult: ToolResult;
 		try {
 			const onUpdate: ToolUpdateCallback = (partial) => {
@@ -1316,6 +1423,9 @@ export class Agent {
 		this.model = resolveModel(config.model, { validateProvider: false });
 		this.systemPrompt = config.systemPrompt ?? config.instructions;
 		this.maxTurns = config.maxTurns;
+		this.budgetConfig = config.budget instanceof RunBudget
+			? config.budget
+			: config.budget ? { ...config.budget } : undefined;
 		this.toolExecution = config.toolExecution ?? 'parallel';
 		this.streamOptions = config.streamOptions;
 		this.tools = tools;

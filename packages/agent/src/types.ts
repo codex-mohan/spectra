@@ -15,6 +15,7 @@ import type {
 	Usage,
 } from '@mohanscodex/spectra-ai';
 import type { ZodType } from 'zod';
+import type { RunBudget, RunLimits } from './limits.js';
 export type { Context, ContextMessage } from '@mohanscodex/spectra-ai';
 
 /** Schema accepted by structured generation. */
@@ -144,6 +145,8 @@ export interface AgentRuntimeConfig {
 	instructions?: string;
 	tools?: readonly AgentTool[];
 	maxTurns?: number;
+	/** Shared run ledger, or per-run limits applied to turns, attempts, tool calls, tokens, cost and time. */
+	budget?: RunBudget | RunLimits;
 	toolExecution?: ToolExecutionMode;
 	streamOptions?: StreamOptions;
 	contextMessages?: readonly ContextMessage[];
@@ -191,6 +194,8 @@ export interface AgentConfig {
 	instructions?: string;
 	tools?: readonly AgentTool[];
 	maxTurns?: number;
+	/** Shared run ledger, or per-run limits applied to turns, attempts, tool calls, tokens, cost and time. */
+	budget?: RunBudget | RunLimits;
 	toolExecution?: ToolExecutionMode;
 	beforeToolCall?: (context: BeforeToolCallContext, signal?: AbortSignal) => Promise<BeforeToolCallResult | undefined>;
 	afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
@@ -226,6 +231,8 @@ export interface AgentRunOptions {
 	signal?: AbortSignal;
 	/** Turn cap for this run; overrides the constructor value. */
 	maxTurns?: number;
+	/** Shared ledger for this run. Overrides AgentConfig.budget while this run is active. */
+	budget?: RunBudget;
 	/** Request-only developer context appended after `config.contextMessages`. */
 	contextMessages?: readonly ContextMessage[];
 	/** Stream options merged over `config.streamOptions` for this run only. */

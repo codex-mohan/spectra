@@ -95,24 +95,31 @@ export class RunBudget {
 		}
 	}
 
-	private reserve(counter: keyof typeof counters, model?: Model): void {
+	private reserve(counter: keyof typeof counters, count = 1, model?: Model): void {
 		this.checkUsage(false);
 		const limit = counters[counter];
 		const cap = this.limits[limit];
-		if (cap !== undefined && this.totals[counter] >= cap) {
+		if (cap !== undefined && this.totals[counter] + count > cap) {
 			throw new BudgetExceededError(limit, cap, this.totals[counter]);
 		}
 		if (model && this.limits.maxCost !== undefined && getPricingStatus(model) === 'unknown') {
 			throw new BudgetExceededError('maxCost', this.limits.maxCost, this.totals.cost, 'unknown price');
 		}
 		// Check every ancestor before incrementing any counter.
-		this.parent?.reserve(counter, model);
-		this.totals[counter]++;
+		this.parent?.reserve(counter, count, model);
+		this.totals[counter] += count;
 	}
 
 	turn(): void { this.reserve('turns'); }
-	attempt(model?: Model): void { this.reserve('attempts', model); }
-	toolCall(): void { this.reserve('toolCalls'); }
+	attempt(model?: Model): void { this.reserve('attempts', 1, model); }
+
+	/** Reserve one call, or one atomic batch before parallel dispatch. */
+	toolCalls(count = 1): void {
+		if (!Number.isSafeInteger(count) || count < 1) throw new RangeError('Invalid tool-call count');
+		this.reserve('toolCalls', count);
+	}
+
+	toolCall(): void { this.toolCalls(); }
 
 	record(usage: Usage, model?: Model): void {
 		const tokens = amount(usage.totalTokens, 'totalTokens') || amount(

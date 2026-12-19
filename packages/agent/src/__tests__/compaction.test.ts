@@ -3,6 +3,7 @@ import { AssistantMessageEventStream, registerProvider, unregisterProvider } fro
 import type { AssistantMessage, Message, Model, ToolResultMessage } from '@mohanscodex/spectra-ai';
 import { createAgentCompaction, estimateTotalTokens, inspectContextBudget, needsCompaction } from '../compaction.js';
 import type { CompactionCheckpoint, CompactionOptions } from '../compaction.js';
+import { BudgetExceededError, RunBudget } from '../limits.js';
 
 const model: Model = { id: 'main', provider: 'fixture', api: 'fixture', name: 'Main', contextWindow: 1024 };
 const user = (content: string): Message => ({ role: 'user', content, timestamp: 1 });
@@ -131,6 +132,33 @@ describe('agent compaction', () => {
 			expect(output[0].content).toContain('done');
 			expect(getKey).toHaveBeenCalledWith(summaryModel.provider);
 			expect(onUsage).toHaveBeenCalledWith(call.usage, summaryModel);
+		} finally {
+			unregisterProvider(summaryModel.provider);
+		}
+	});
+
+	it('charges provider summaries to the shared run ledger and propagates exhaustion', async () => {
+		const summaryModel = { ...model, id: 'small-budget', provider: 'fixture-summary-budget' };
+		const budget = new RunBudget({ maxTokens: 12 });
+		registerProvider({
+			name: summaryModel.provider,
+			stream() {
+				const events = new AssistantMessageEventStream();
+				const message: AssistantMessage = {
+					...call,
+					content: [{ type: 'text', text: 'done' }],
+					stopReason: 'stop',
+					usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15 },
+				};
+				events.push({ type: 'done', reason: 'stop', message });
+				events.end(message);
+				return events;
+			},
+		});
+		try {
+			const transform = createAgentCompaction({ summaryModel, budget }, () => model, () => 'test-key');
+			await expect(transform([old, latest])).rejects.toBeInstanceOf(BudgetExceededError);
+			expect(budget.snapshot()).toMatchObject({ attempts: 1, tokens: 15 });
 		} finally {
 			unregisterProvider(summaryModel.provider);
 		}

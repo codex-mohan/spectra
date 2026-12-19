@@ -1,16 +1,13 @@
 import { Agent } from './agent.js';
 import type { Model, Message, AssistantMessage, Usage, StreamOptions } from '@mohanscodex/spectra-ai';
 import type { AgentConfig, AgentEvent } from './types.js';
+import { BudgetExceededError, RunBudget, type RunLimits } from './limits.js';
 
-export interface SubagentBudget {
-	maxTurns?: number;
-	maxTokens?: number;
-	timeoutMs?: number;
-}
+export interface SubagentBudget extends RunLimits {}
 
 export interface SubagentConfig extends AgentConfig {
 	modelOverride?: Model | string;
-	budget?: SubagentBudget;
+	budget?: RunBudget | SubagentBudget;
 	signal?: AbortSignal;
 	label?: string;
 	onEvent?: (event: AgentEvent) => void;
@@ -40,7 +37,16 @@ const ZERO_USAGE: Usage = {
 
 export async function runSubagent(config: SubagentConfig, prompt: string): Promise<SubagentResult> {
 	const model = config.modelOverride ?? config.model;
-	const budget = config.budget;
+	const requestedBudget = config.budget;
+	const sharedBudget = requestedBudget instanceof RunBudget ? requestedBudget : undefined;
+	const limits = requestedBudget && !(requestedBudget instanceof RunBudget) ? requestedBudget : undefined;
+	const ledgerLimits: RunLimits = {};
+	if (limits?.maxAttempts !== undefined) ledgerLimits.maxAttempts = limits.maxAttempts;
+	if (limits?.maxToolCalls !== undefined) ledgerLimits.maxToolCalls = limits.maxToolCalls;
+	if (limits?.maxTokens !== undefined) ledgerLimits.maxTokens = limits.maxTokens;
+	if (limits?.maxCost !== undefined) ledgerLimits.maxCost = limits.maxCost;
+	if (limits?.timeoutMs !== undefined) ledgerLimits.timeoutMs = limits.timeoutMs;
+	const childBudget = sharedBudget ?? (Object.keys(ledgerLimits).length > 0 ? ledgerLimits : undefined);
 
 	const child = new Agent({
 		model,
@@ -48,7 +54,8 @@ export async function runSubagent(config: SubagentConfig, prompt: string): Promi
 		safety: config.safety,
 		systemPrompt: config.systemPrompt ?? config.instructions,
 		tools: config.tools,
-		maxTurns: budget?.maxTurns ?? config.maxTurns,
+		maxTurns: limits?.maxTurns ?? config.maxTurns,
+		...(childBudget ? { budget: childBudget } : {}),
 		toolExecution: config.toolExecution,
 		beforeToolCall: config.beforeToolCall,
 		afterToolCall: config.afterToolCall,
@@ -84,16 +91,7 @@ export async function runSubagent(config: SubagentConfig, prompt: string): Promi
 		}
 	}
 
-	let timeoutId: ReturnType<typeof setTimeout> | undefined;
-	if (budget?.timeoutMs) {
-		timeoutId = setTimeout(() => {
-			aborted = true;
-			controller.abort();
-		}, budget.timeoutMs);
-	}
-
 	const usage: Usage = { ...ZERO_USAGE };
-	let budgetExceeded = false;
 
 	try {
 		for await (const event of child.run(prompt, { signal: controller.signal })) {
@@ -120,15 +118,19 @@ export async function runSubagent(config: SubagentConfig, prompt: string): Promi
 						}
 					}
 				}
-
-				if (budget?.maxTokens && usage.totalTokens > budget.maxTokens) {
-					budgetExceeded = true;
-					controller.abort();
-				}
 			}
 		}
 	} catch (err) {
-		if (!aborted && !budgetExceeded && !controller.signal.aborted) {
+		if (err instanceof BudgetExceededError) {
+			return {
+				text: '',
+				usage,
+				messages: child.messages,
+				aborted: true,
+				error: err.message.replace(/^Run budget exceeded/, 'Budget exceeded'),
+			};
+		}
+		if (!aborted && !controller.signal.aborted) {
 			return {
 				text: '',
 				usage,
@@ -137,22 +139,21 @@ export async function runSubagent(config: SubagentConfig, prompt: string): Promi
 				error: err instanceof Error ? err.message : String(err),
 			};
 		}
-	} finally {
-		if (timeoutId) clearTimeout(timeoutId);
 	}
 
 	const text = extractFinalText(child.messages);
 	const childError = detectError(child.messages);
+	const budgetError = child.errorMessage?.startsWith('Run budget exceeded')
+		? child.errorMessage.replace(/^Run budget exceeded/, 'Budget exceeded')
+		: undefined;
 
 	return {
 		text,
 		usage,
 		messages: child.messages,
-		aborted: aborted || budgetExceeded || controller.signal.aborted,
+		aborted: aborted || Boolean(budgetError) || controller.signal.aborted,
 		...(paused ? { paused: true } : {}),
-		error: budgetExceeded
-			? `Budget exceeded: maxTokens (${budget?.maxTokens}) reached`
-			: childError,
+		error: budgetError ?? childError,
 	};
 }
 
