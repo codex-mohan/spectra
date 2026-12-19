@@ -183,14 +183,26 @@ export class ToolRegistry {
 	}
 }
 
-/** Transport-neutral MCP boundary. The client owns authentication, schema validation and resource decoding. */
+/**
+ * Transport-neutral MCP boundary. The client owns transport, authentication, JSON Schema validation,
+ * cancellation propagation and MCP result decoding; Spectra owns tool naming, policy hooks and output limits.
+ */
 export interface McpToolClient {
-	listTools(): Promise<{ tools: readonly { name: string; description?: string; inputSchema: Record<string, unknown> }[] }>;
+	listTools(signal?: AbortSignal): Promise<{ tools: readonly { name: string; description?: string; inputSchema: Record<string, unknown> }[] }>;
 	callTool(request: { name: string; arguments: Record<string, unknown> }, signal?: AbortSignal): Promise<ToolResult>;
 }
 
-export async function toolsFromMcp(client: McpToolClient, options: { prefix?: string; policy?: ToolPolicy } = {}): Promise<AgentTool[]> {
-	const { tools } = await client.listTools();
+/**
+ * Discover MCP tools and map them into Agent tools. Input/output schema validation remains owned by
+ * the MCP client and server; this adapter forwards the advertised schema and the call signal unchanged.
+ */
+export async function toolsFromMcp(
+	client: McpToolClient,
+	options: { prefix?: string; policy?: ToolPolicy; signal?: AbortSignal } = {},
+): Promise<AgentTool[]> {
+	options.signal?.throwIfAborted();
+	const { tools } = await (options.signal ? client.listTools(options.signal) : client.listTools());
+	options.signal?.throwIfAborted();
 	const registry = new ToolRegistry();
 	for (const { name, description, inputSchema } of tools) {
 		const tool: AgentTool = {

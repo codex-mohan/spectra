@@ -63,7 +63,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 
 **Phase 9 progress.** Structured memory (9C), the [runtime audit](AUDIT-9A.md) (9A) and the [shared runtime and headless CLI](docs/features/headless.md) (9B) are complete. Phase 9D remains planned.
 
-**SDK work.** [SDK-1, SDK-2 and SDK-3](#sdk-delivery-track) are complete for the TypeScript SDK. SDK-4 and SDK-5 remain planned with partial implementations documented below.
+**SDK work.** [SDK-1, SDK-2 and SDK-3](#sdk-delivery-track) are complete for the TypeScript SDK. SDK-4 is implementation-complete pending the deferred documentation pass. SDK-5 remains planned.
 
 **Tracking rule** — Keep scheduled work here and unscheduled ideas in [TODO.md](TODO.md). The global checks above apply alongside each phase's verification. For Phase 9, update the slice row and its feature contracts with each completed slice.
 
@@ -985,7 +985,7 @@ Recorded 2026-12-18. This track brings Phase 13 design and implementation forwar
 | SDK-1 | Public API and developer experience audit | done | 9A | 9B, 13 |
 | SDK-2 | Context engine and compaction | done | 9A, coordinate with SDK-1 | 9B, 10 |
 | SDK-3 | Memory interfaces and storage adapters | done | SDK-1, SDK-2, 9C | 10, 13 |
-| SDK-4 | Tool management, middleware and permissions | planned | SDK-1 | 9B, 10, 15 |
+| SDK-4 | Tool management, middleware and permissions | done (docs deferred) | SDK-1 | 9B, 10, 15 |
 | SDK-5 | Execution budgets, reliability and routing | planned | SDK-2, SDK-4 | 11, 12 |
 | SDK-6 | Durable workflows and persistent agents | planned | SDK-3, SDK-5 | 14 |
 | SDK-7 | Scheduling and event triggers | planned | SDK-6 | 14, 15 |
@@ -1021,13 +1021,13 @@ The following inventory reconciles the reusable pieces in `ae9fe52` with the rem
 | Milestone | Implemented and tested | Remaining acceptance work |
 | --- | --- | --- |
 | SDK-3 | `AgentMemory`, working/session/user/project scopes, in-memory and file stores, explicit corrections and deletion, opt-out, restart and custom ranking. The coding app retains Markdown plus SQLite search. | Complete. External semantic/hybrid adapter contract, stale-hit filtering, lexical fallback, Markdown migration verification and consumer adapter documentation are implemented and tested. |
-| SDK-4 | `ToolRegistry` supports lazy loading and collision checks. `toolsFromMcp` exposes a client adapter. Middleware, approval, sandbox delegation, schema checks and output bounds have focused tests. | Verify discovery, guardrails and inherited policy end to end in an installed consumer. Exercise the public MCP adapter with a transport and demonstrate cancellation and approval across delegated calls. Document which validation belongs to the client. |
+| SDK-4 | `ToolRegistry`, lazy loading, collision checks, `toolsFromMcp`, middleware, approval, sandbox delegation, schema checks, output bounds and MCP abort propagation. | Complete for code and tests. The installed consumer exercises discovery, validation, policy inheritance, sandbox delegation, output caps and MCP approval; a real MCP transport test proves schema preservation, approval gating and cancellation. Consumer documentation is deferred to the requested documentation/website pass. |
 | SDK-5 | `RunBudget` and child ledgers, model capability selection and guarded fallback helpers have unit tests. Headless checks main transcript cost, time and turns. | Integrate a shared ledger into the agent loop, summaries, retries and subagents. Prove cancellation and exact-once accounting across those boundaries, including fallback after partial responses and prevention of repeated tool effects. |
 
 ### Remaining milestone acceptance
 
 SDK-3 is complete. `AgentMemory` offers working, session, user and project scopes with explicit retention, retrieval, correction and deletion, in-memory and persistent stores, external semantic/hybrid retrieval adapters, stale-hit protection and lexical fallback. Its [feature contract](docs/features/agent-memory.md) and `SDK.md` document consumer adapters, and the migration test preserves existing Markdown notes while covering edits, removals and workspace isolation.
-- **SDK-4** - Support typed tool registration, dynamic discovery and loading, MCP clients, tool result limits, composable request/response/execution hooks, input and output guardrails, human approvals and sandbox adapters. Verify schema validation, middleware order, inherited restrictions and side-effect-free denials.
+SDK-4 is implementation-complete. Typed registration, lazy discovery, collision checks, middleware ordering, input/output validation, output bounds, approval gating, sandbox delegation, inherited restrictions and MCP cancellation are covered in the installed consumer and a real MCP transport test. Public consumer documentation remains deferred to the final documentation/website pass.
 - **SDK-5** - Enforce turn, time, token, cost and tool-call budgets across retries, summaries and delegates. Support capability-aware model selection, explicit overrides, fallback routing, loop detection and graceful recovery. Prove failures and retries cannot duplicate completed actions.
 - **SDK-6** - Provide checkpointed workflows, branching, parallelism, retries, background jobs, human suspension and resume. Demonstrate restart recovery with durable state and explicit idempotency rules.
 - **SDK-7** - Support cron, time zones, event triggers and persistent workers with cancellation, overlap controls and missed-run policies. Verify duplicate delivery, downtime recovery and unattended permissions.

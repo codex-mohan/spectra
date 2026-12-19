@@ -95,11 +95,18 @@ export function createMcpAgentTool(serverName: string, mcpTool: McpToolDefinitio
 		name: toolName,
 		description: mcpTool.description ?? `MCP tool from server "${serverName}"`,
 		parameters: zodSchema,
-		execute: async (args) => {
+		execute: async (args, context) => {
+			context?.signal?.throwIfAborted();
 			try {
-				const result = await callMcpTool(serverName, mcpTool.name, args as Record<string, unknown>);
+				const result = await callMcpTool(
+					serverName,
+					mcpTool.name,
+					args as Record<string, unknown>,
+					context?.signal,
+				);
 				return extractResultText(result as { content?: unknown[]; isError?: boolean });
 			} catch (err) {
+				if (context?.signal?.aborted) throw err;
 				const message = err instanceof Error ? err.message : String(err);
 				return errorResult(`MCP tool "${toolName}" failed: ${message}`);
 			}

@@ -216,16 +216,22 @@ export async function callMcpTool(
 	serverName: string,
 	toolName: string,
 	args: Record<string, unknown>,
+	signal?: AbortSignal,
 ): Promise<CallToolResult> {
 	const server = connectedServers.get(serverName);
 	if (!server) {
 		throw new Error(`Server "${serverName}" is not connected`);
 	}
+	signal?.throwIfAborted();
 
-	const result = await server.client.callTool({
-		name: toolName,
-		arguments: args,
-	});
+	const result = await server.client.callTool(
+		{
+			name: toolName,
+			arguments: args,
+		},
+		undefined,
+		signal ? { signal } : undefined,
+	);
 
 	return result as CallToolResult;
 }

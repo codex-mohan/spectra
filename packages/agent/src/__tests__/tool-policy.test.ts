@@ -126,4 +126,23 @@ describe('dynamic tools', () => {
 		await tool.execute('test', { ids: [1] }, signal, undefined, { sessionId: 'test' });
 		expect(client.callTool).toHaveBeenCalledWith({ name: 'inspect', arguments: { ids: [1] } }, signal);
 	});
+
+	it('forwards discovery cancellation and skips listing after an earlier abort', async () => {
+		const inputSchema = { type: 'object' };
+		const listTools = vi.fn(async (_signal?: AbortSignal) => ({ tools: [{ name: 'ping', inputSchema }] }));
+		const controller = new AbortController();
+		const tools = await toolsFromMcp({
+			listTools,
+			callTool: async () => textResult('pong'),
+		}, { signal: controller.signal });
+		expect(tools.map(tool => tool.name)).toEqual(['ping']);
+		expect(listTools).toHaveBeenCalledWith(controller.signal);
+
+		const aborted = AbortSignal.abort();
+		await expect(toolsFromMcp({
+			listTools,
+			callTool: async () => textResult('pong'),
+		}, { signal: aborted })).rejects.toMatchObject({ name: 'AbortError' });
+		expect(listTools).toHaveBeenCalledTimes(1);
+	});
 });
