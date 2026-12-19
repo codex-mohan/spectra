@@ -15,21 +15,38 @@ export class TurnMeter {
 	private visible = { input: 0, output: 0 };
 	private generating = false;
 	private tools = new Map<string, string>();
-	activity = 'Connecting';
+	private phase = 'Connecting';
+
+	get active() {
+		return this.ended === undefined;
+	}
+
+	get runningTools() {
+		return this.active ? this.tools.size : 0;
+	}
+
+	get activity(): string {
+		if (this.runningTools > 1) return 'Running tools';
+		return this.tools.values().next().value ?? this.phase;
+	}
+
+	get usingTool() {
+		return this.active && (this.runningTools > 0 || this.phase === 'Preparing tool');
+	}
 
 	observe(event: AgentEvent, promptEstimate = 0) {
 		if (event.type === 'message_start' && event.message.role === 'assistant') {
 			this.generating = true;
 			this.chars = 0;
 			this.partial = requestUsage({ input: promptEstimate, output: 0 });
-			this.activity = 'Thinking';
+			this.phase = 'Thinking';
 		} else if (event.type === 'message_update') {
 			const delta = event.assistantMessageEvent;
 			if ('delta' in delta && typeof delta.delta === 'string') this.chars += delta.delta.length;
 			const usage = requestUsage(event.message.usage, event.message.provider);
 			if (usage.input || usage.cacheRead || usage.cacheWrite) this.partial = usage;
 			this.partial.output = usage.output || Math.ceil(this.chars / 4);
-			this.activity = delta.type.startsWith('thinking') ? 'Thinking'
+			this.phase = delta.type.startsWith('thinking') ? 'Thinking'
 				: delta.type.startsWith('toolcall') ? 'Preparing tool' : 'Composing';
 		} else if (event.type === 'message_end' && event.message.role === 'assistant') {
 			const usage = requestUsage(event.message.usage, event.message.provider);
@@ -39,10 +56,10 @@ export class TurnMeter {
 			const labels: Record<string, string> = { read: 'Reading', grep: 'Searching', glob: 'Searching',
 				task: 'Delegating', shell: 'Executing command', bash: 'Executing command', edit: 'Editing', write: 'Writing' };
 			this.tools.set(event.toolCallId, labels[event.toolName] ?? 'Running tool');
-			this.activity = this.tools.size > 1 ? 'Running tools' : this.tools.get(event.toolCallId)!;
+			this.phase = 'Thinking';
 		} else if (event.type === 'tool_execution_end') {
 			this.tools.delete(event.toolCallId);
-			this.activity = this.tools.values().next().value ?? 'Thinking';
+			this.phase = 'Thinking';
 		}
 	}
 
@@ -54,6 +71,7 @@ export class TurnMeter {
 
 	finish() {
 		this.ended ??= performance.now();
+		this.tools.clear();
 		this.resetPartial();
 	}
 

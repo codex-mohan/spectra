@@ -126,6 +126,7 @@ const STATUS_GLYPHS = {
 	tools: { nerd: '\u{f05b7}', plain: '⚒' },
 	lsp: { nerd: '\u{f0349}', plain: '⌕' },
 	mcp: { nerd: '\u{f0431}', plain: '⬢' },
+	wrench: { nerd: '\u{f05b7}', plain: '⚒\uFE0E' },
 	tool: { nerd: '\u{f0493}', plain: '⚙' }, // md-cog — generic/unknown tool card
 } as const;
 

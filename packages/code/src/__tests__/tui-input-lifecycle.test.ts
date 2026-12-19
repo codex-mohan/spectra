@@ -1,3 +1,4 @@
+import { TurnMeter } from '../services/turn-meter.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const keyboard = vi.hoisted(() => ({ handler: (_key: any) => {} }));
@@ -41,14 +42,14 @@ describe('permission keyboard ownership', () => {
 
 describe('drafts typed during a response', () => {
 	beforeEach(() => vi.clearAllMocks());
-	it.each(['completed', 'error', 'interrupted'])('preserves the next draft when the stream is %s', async (outcome) => {
+	it.each(['completed', 'error', 'interrupted', 'superseded'])('preserves the next draft when the stream is %s', async (outcome) => {
 		let finish!: () => void;
 		let started!: () => void;
 		const pending = new Promise<void>((resolve) => { finish = resolve; });
 		const streaming = new Promise<void>((resolve) => { started = resolve; });
 		let draft = 'first prompt';
 		const resetInput = vi.fn(() => { draft = ''; });
-		const setLoadingIn = vi.fn();
+		const state: { meter?: TurnMeter; status: string } = { status: 'Ready' };
 		const ref = <T,>(current: T) => ({ current });
 		const hook = useChatSubmit({
 			sessionId: ref('session-1'),
@@ -56,7 +57,8 @@ describe('drafts typed during a response', () => {
 			selectedProviderRef: ref('openai'), thinkingEffortRef: ref(undefined),
 			revertPoint: null,
 			sessionStore: ref({ get: () => undefined, addMessage: vi.fn() }),
-			sessionState: { set: vi.fn(), getState: () => ({ status: 'Streaming' }), addMessageTo: vi.fn(), setLoadingIn, setStatusIn: vi.fn() },
+			sessionState: { set: (_id: string, patch: object) => Object.assign(state, patch),
+				getState: () => state, addMessageTo: vi.fn(), setStatusIn: vi.fn() },
 			snapshotManager: ref({ track: async () => undefined }),
 			promptHistoryService: ref({ append: vi.fn() }),
 			isStreamingRef: ref(false), currentTurnStartRef: ref(null), currentTurnMsgIdRef: ref(null),
@@ -74,11 +76,15 @@ describe('drafts typed during a response', () => {
 		} as unknown as Parameters<typeof useChatSubmit>[0]);
 		const run = hook.submitPrompt({ text: 'first prompt', attachments: [] });
 		await streaming;
+		expect(state.meter?.active).toBe(true);
 		expect(resetInput).toHaveBeenCalledOnce();
 		draft = 'keep this next message';
+		const first = state.meter;
+		if (outcome === 'superseded') state.meter = new TurnMeter();
 		finish();
 		await run;
-		expect(setLoadingIn).toHaveBeenLastCalledWith('session-1', false);
+		expect(first?.active).toBe(false);
+		expect(state.meter?.active).toBe(outcome === 'superseded');
 		expect(draft).toBe('keep this next message');
 		expect(resetInput).toHaveBeenCalledOnce();
 	});

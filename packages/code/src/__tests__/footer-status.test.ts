@@ -1,3 +1,5 @@
+import { TurnMeter } from '../services/turn-meter.js';
+import type { AgentEvent } from '@mohanscodex/spectra-agent';
 import { describe, expect, it } from 'vitest';
 import { layoutFooter, resolveFooterStatus, truncateFooterLabel } from '../tui/footer-status.js';
 
@@ -48,4 +50,26 @@ describe('footer width budget', () => {
 	it('keeps context before the bounded status and hides shortcuts on narrow rows', () => {
 		expect(layoutFooter(32, '12.3K (5%) $0.0112', false, 'Ready', 'Permission required')).toEqual({ total: 32, activityWidth: 7, statusWidth: 3, metricsText: '12.3K (5%) $0.0112', hintsText: '' });
 	});
+});
+
+it('keeps a live turn busy across tool preparation, parallel execution and the next request', () => {
+	const meter = new TurnMeter();
+	const footer = () => resolveFooterStatus({ ...idle, activity: meter.active ? meter.activity : undefined, runningTools: meter.runningTools });
+	const message = { role: 'assistant', provider: 'openai', usage: { input: 20, output: 3 } };
+	meter.observe({ type: 'message_start', message } as AgentEvent);
+	expect(footer()).toMatchObject({ busy: true, text: 'Thinking' });
+	meter.observe({ type: 'message_update', message, assistantMessageEvent: { type: 'toolcall_delta', delta: 'ls' } } as AgentEvent);
+	expect(meter.usingTool).toBe(true);
+	expect(footer().text).toBe('Preparing tool');
+	meter.observe({ type: 'message_end', message } as AgentEvent);
+	for (const toolCallId of ['a', 'b']) meter.observe({ type: 'tool_execution_start', toolCallId, toolName: 'bash', args: {} });
+	expect(footer().text).toBe('Running tools');
+	meter.observe({ type: 'tool_execution_end', toolCallId: 'a' } as AgentEvent);
+	expect(footer().text).toBe('Executing command');
+	meter.observe({ type: 'tool_execution_end', toolCallId: 'b' } as AgentEvent);
+	expect(footer()).toMatchObject({ text: 'Thinking', busy: true });
+	expect(meter.usingTool).toBe(false);
+	meter.finish();
+	expect(footer()).toMatchObject({ text: 'Ready', busy: false });
+	expect(resolveFooterStatus({ ...idle, runningTools: 1 }).busy).toBe(true);
 });

@@ -166,10 +166,10 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 	const messages = sessionState.activeState.messages;
 	const pendingSteering = sessionState.activeState.pendingSteering;
 	const pendingFollowUp = sessionState.activeState.pendingFollowUp;
-	const isLoading = sessionState.activeState.isLoading;
 	const status = sessionState.activeState.status;
 	const tokenUsage = sessionState.activeState.tokenUsage;
 	const meter = sessionState.activeState.meter;
+	const isLoading = meter?.active ?? false;
 	const live = meter?.snapshot();
 	const elapsedMs = live?.elapsedMs ?? sessionState.activeState.elapsedMs;
 	const lastTurn = useMemo(() => messages.slice().reverse().find(m => m.role === 'assistant')?.turnTotals, [messages]);
@@ -212,12 +212,6 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 	};
 	const updateMessage = (msgId: string, patch: Partial<ChatMessage>) => {
 		sessionState.updateMessageIn(sessionState.activeSessionId || '', msgId, patch);
-	};
-	const setIsLoading = (v: boolean | ((prev: boolean) => boolean)) => {
-		const id = sessionState.activeSessionId || '';
-		const current = sessionState.getState(id);
-		const resolved = typeof v === 'function' ? v(current.isLoading) : v;
-		sessionState.setLoadingIn(id, resolved);
 	};
 	const setStatus = (s: string | ((prev: string) => string)) => {
 		const id = sessionState.activeSessionId || '';
@@ -728,7 +722,6 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		thinkingEffort,
 		commandRegistry,
 		setMessages,
-		setIsLoading,
 		setStatus,
 		setRoute,
 		setElapsedMs,
@@ -1229,10 +1222,10 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 							pendingSteering={pendingSteering.length}
 							permissionPending={!!permissionRequest}
 							questionPending={!!askRequest}
-							runningTools={messages.filter((message) => message.role === 'tool' && message.streaming && message.toolExecutionStarted).length}
-							activity={meter?.activity}
-							spinner={meter?.activity === 'Thinking' || meter?.activity === 'Composing'
-								? ['✧', '✦', '✳', '✴', '✳', '✦'][spinnerFrame % 6] : SPINNER[spinnerFrame]}
+							runningTools={meter?.runningTools ?? 0}
+							usingTool={meter?.usingTool}
+							activity={meter?.active ? meter.activity : undefined}
+							spinner={SPINNER[spinnerFrame]}
 							metrics={(() => {
 								const used = contextBreakdown?.usedTokens ?? tokenUsage.input;
 								if (used <= 0) return '';

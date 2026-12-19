@@ -174,3 +174,7 @@ The model switcher filters both panes and remembers selection by provider. F2 sw
 ## Preview tool images inline on compatible terminals
 
 `components/chat-area.tsx` renders tool images after any tool card, including reads and replayed image-only results. OpenTUI selects Kitty or Sixel. Other terminals show metadata. The first preview opens automatically and the others start collapsed. Click the label to toggle. Previews use embedded bytes up to 16 MiB and fit within 44 columns and 10 rows. User image and file badges remain separate. See `tool-images.test.ts`.
+
+## Keep the footer active through streaming and tool calls
+
+The current session’s turn meter drives the prompt, footer, spinner and interrupt hint. A superseded stream cannot clear its replacement. Thinking and composing use a single braille sequence. Tool preparation and execution add a fixed wrench with a monochrome fallback. Permission and question prompts take precedence. See `footer-status.test.ts` and `tui-input-lifecycle.test.ts`.

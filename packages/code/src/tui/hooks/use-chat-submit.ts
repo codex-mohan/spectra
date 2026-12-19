@@ -66,7 +66,6 @@ interface UseChatSubmitDeps {
 	thinkingEffortRef: React.MutableRefObject<string | undefined>;
 	commandRegistry: CommandRegistry;
 	setMessages: (fn: (prev: ChatMessage[]) => ChatMessage[]) => void;
-	setIsLoading: (v: boolean) => void;
 	setStatus: (s: string) => void;
 	setRoute: (r: 'home' | 'chat') => void;
 	setElapsedMs: (v: number | null) => void;
@@ -107,7 +106,6 @@ export function useChatSubmit(deps: UseChatSubmitDeps) {
 	thinkingEffortRef,
 	commandRegistry,
 		setMessages,
-		setIsLoading,
 		setStatus,
 		setRoute,
 		setElapsedMs,
@@ -408,8 +406,6 @@ Return ONLY the title text, nothing else.`;
 			const persistedTurn = readTurnConfiguration(userMsg);
 			const displayContent = promptText || (attachments.length > 0 ? `[${attachments.length} file${attachments.length > 1 ? 's' : ''}]` : '');
 			sessionState.addMessageTo(runSessionId, { id: uid, role: 'user', content: displayContent, attachments, model: selectedModel, metadata: userMsg.metadata });
-			sessionState.setLoadingIn(runSessionId, true);
-			sessionState.setStatusIn(runSessionId, 'Streaming...');
 			setRoute('chat');
 			streamingSessionsRef.current.add(runSessionId);
 			isStreamingRef.current = true;
@@ -436,7 +432,7 @@ Return ONLY the title text, nothing else.`;
 			let currentAssistantId: string | null = null;
 			const meter = new TurnMeter();
 			const turnTotals = meter.total;
-			sessionState.set(runSessionId, { meter });
+			sessionState.set(runSessionId, { meter, status: 'Streaming...' });
 			let lastAssistantId: string | null = null;
 			let interrupted = false;
 			let requestStarted = start;
@@ -506,6 +502,7 @@ Return ONLY the title text, nothing else.`;
 				};
 
 				for await (const ev of agent.run(userMsg)) {
+					if (sessionState.getState(runSessionId).meter !== meter) break;
 					meter.observe(ev, ev.type === 'message_start' ? getPromptEstimate(runSessionId) : 0);
 					if (ev.type === 'message_end' && ev.message.role === 'user' && steeringMessagesRef.current.has(ev.message)) {
 						steeringMessagesRef.current.delete(ev.message);
@@ -784,6 +781,7 @@ Return ONLY the title text, nothing else.`;
 					}
 			}
 			} catch (err) {
+				if (sessionState.getState(runSessionId).meter !== meter) return;
 				const message = err instanceof Error ? err.message : String(err);
 				const errId = currentAssistantId || genId();
 				const errorAssistant: AssistantMessage = {
@@ -824,15 +822,20 @@ Return ONLY the title text, nothing else.`;
 				updateLastAssistantMeta(runSessionId, { turnStatus: 'error', turnTotals });
 				sessionState.setStatusIn(runSessionId, 'Error');
 			} finally {
-				flushQueuedPatches();
-				preEditSnapshotRef.current = undefined;
 				meter.finish();
-				sessionState.setLoadingIn(runSessionId, false);
-				streamingSessionsRef.current.delete(runSessionId);
-				isStreamingRef.current = streamingSessionsRef.current.size > 0;
-				streamingIdRef.current = null;
-				currentTurnStartRef.current = null;
-				currentTurnMsgIdRef.current = null;
+				// A follow-up can start before the previous generator unwinds.
+				if (sessionState.getState(runSessionId).meter === meter) {
+					flushQueuedPatches();
+					sessionState.set(runSessionId, { meter });
+					streamingSessionsRef.current.delete(runSessionId);
+					isStreamingRef.current = streamingSessionsRef.current.size > 0;
+					if (currentTurnStartRef.current === start) {
+						preEditSnapshotRef.current = undefined;
+						streamingIdRef.current = null;
+						currentTurnStartRef.current = null;
+						currentTurnMsgIdRef.current = null;
+					}
+				}
 
 			}
 		},

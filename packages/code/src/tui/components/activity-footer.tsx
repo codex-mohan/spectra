@@ -1,3 +1,4 @@
+import { glyphFor } from '../utils/icons.js';
 import { c } from '../tokens.js';
 import { layoutFooter, resolveFooterStatus, truncateFooterLabel } from '../footer-status.js';
 
@@ -5,17 +6,21 @@ type ActivityFooterProps = Parameters<typeof resolveFooterStatus>[0] & {
 	width: number;
 	metrics: string;
 	spinner: string;
+	usingTool?: boolean;
 };
 
 export function ActivityFooter(props: ActivityFooterProps) {
 	const status = resolveFooterStatus(props);
-	const layout = layoutFooter(props.width, props.metrics, props.isLoading, status.text, status.message);
-	const label = truncateFooterLabel(status.text, Math.max(0, layout.activityWidth - 2));
+	const tool = status.busy && (props.usingTool || props.runningTools > 0);
+	const prefix = tool ? glyphFor('wrench') + ' ' + props.spinner : status.busy ? props.spinner : '•';
+	const prefixWidth = tool ? 4 : 2;
+	const layout = layoutFooter(props.width, props.metrics, props.isLoading || status.busy, status.text, status.message, prefixWidth);
+	const label = truncateFooterLabel(status.text, Math.max(0, layout.activityWidth - prefixWidth));
 	return (
 		<box width={layout.total} height={1} flexShrink={0} flexDirection="row" overflow="hidden">
 			<box width={layout.activityWidth} height={1} flexShrink={0} overflow="hidden">
 				<text fg={c[status.tone]} width={layout.activityWidth} height={1} overflow="hidden" wrapMode="none">
-					{layout.activityWidth >= 2 ? `${status.busy ? props.spinner : '•'} ${label}` : ''}
+					{layout.activityWidth >= prefixWidth ? `${prefix} ${label}` : ''}
 				</text>
 			</box>
 			{layout.metricsText && <text fg={c.subtext} width={layout.metricsText.length + 2} height={1} flexShrink={0} wrapMode="none" overflow="hidden">{`  ${layout.metricsText}`}</text>}

@@ -17,7 +17,7 @@ export function resolveFooterStatus(input: {
 }): FooterStatus {
 	if (input.permissionPending) return { text: 'Waiting', message: 'Permission required', tone: 'warn', busy: false };
 	if (input.questionPending) return { text: 'Waiting', message: 'Your answer is needed', tone: 'warn', busy: false };
-	if (input.isLoading) {
+	if (input.isLoading || input.runningTools > 0 || input.activity) {
 		return {
 			text: input.activity ?? (input.runningTools > 0 ? 'Running tools' : 'Streaming'), tone: 'accent', busy: true,
 			message: input.pendingSteering ? 'Steering queued for next step' : '',
@@ -36,9 +36,9 @@ export function truncateFooterLabel(text: string, width: number): string {
 	return `${text.slice(0, size - 3)}...`;
 }
 
-export function layoutFooter(width: number, metrics: string, isLoading: boolean, activity = 'Ready', message = '') {
+export function layoutFooter(width: number, metrics: string, isLoading: boolean, activity = 'Ready', message = '', prefixWidth = 2) {
 	const total = Math.max(0, Math.floor(width));
-	const activityWidth = Math.min(activity.length + 2, total);
+	const activityWidth = Math.min(activity.length + prefixWidth, total);
 	let remaining = Math.max(0, total - activityWidth);
 	const metricsText = metrics && remaining >= metrics.length + 2 ? metrics : '';
 	if (metricsText) remaining -= metricsText.length + 2;

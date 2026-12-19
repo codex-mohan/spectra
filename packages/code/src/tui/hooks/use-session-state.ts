@@ -7,7 +7,6 @@ export interface SessionViewState {
 	messages: ChatMessage[];
 	pendingSteering: PendingQueueMessage[];
 	pendingFollowUp: PendingQueueMessage[];
-	isLoading: boolean;
 	status: string;
 	tokenUsage: { input: number; output: number };
 	contextUsage?: ContextUsageSnapshot;
@@ -30,7 +29,6 @@ const DEFAULT_STATE: SessionViewState = {
 	messages: [],
 	pendingSteering: [],
 	pendingFollowUp: [],
-	isLoading: false,
 	status: 'Ready',
 	tokenUsage: { input: 0, output: 0 },
 	contextUsage: undefined,
@@ -146,10 +144,6 @@ export function useSessionState() {
 		set(sessionId, { pendingSteering: [], pendingFollowUp: [] });
 	}
 
-	function setLoadingIn(sessionId: string, value: boolean) {
-		set(sessionId, { isLoading: value });
-	}
-
 	function setStatusIn(sessionId: string, value: string) {
 		set(sessionId, { status: value });
 	}
@@ -215,7 +209,6 @@ export function useSessionState() {
 		addPendingFollowUpTo,
 		removePendingFollowUpFrom,
 		clearPendingQueuesIn,
-		setLoadingIn,
 		setStatusIn,
 		setTokenUsageIn,
 		setElapsedMsIn,
