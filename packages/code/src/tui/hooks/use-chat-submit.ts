@@ -28,7 +28,7 @@ import { getToolStreamingDisplay } from '../../tools/index.js';
 import { autoBackground } from '../../services/auto-background.js';
 import { browserManager } from '../../browser/manager.js';
 import { pluginHost } from '../../plugins/host.js';
-import { isRecord, parseToolArguments, toolResultText } from '../live-tool-streaming.js';
+import { isRecord, parseToolArguments, toolResultImages, toolResultText } from '../live-tool-streaming.js';
 
 type SessionState = ReturnType<typeof useSessionState>;
 
@@ -704,16 +704,7 @@ Return ONLY the title text, nothing else.`;
 						const args = toolArgsMap.current.get(ev.toolCallId) || {};
 						const resultDetails = isRecord(ev.result?.details) ? ev.result.details : {};
 						const toolOutput = toolResultText(ev.result?.content).trim();
-						const images = Array.isArray(ev.result?.content)
-							? ev.result.content
-								.filter((block: unknown): block is { type: 'image'; data: string; mimeType: string } => (
-									typeof block === 'object' && block !== null
-									&& (block as { type?: string }).type === 'image'
-									&& typeof (block as { data?: unknown }).data === 'string'
-									&& typeof (block as { mimeType?: unknown }).mimeType === 'string'
-								))
-								.map((block: { type: 'image'; data: string; mimeType: string }) => ({ mimeType: block.mimeType, data: block.data }))
-							: [];
+						const images = toolResultImages(ev.result?.content);
 						const toolMsg: Message = {
 							role: 'toolResult',
 							toolCallId: ev.toolCallId,

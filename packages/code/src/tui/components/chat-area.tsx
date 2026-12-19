@@ -1,5 +1,7 @@
 import { useStableTerminalDimensions } from '../hooks/use-stable-terminal-dimensions.js';
-import { memo } from 'react';
+import { resolveImageRenderProtocol } from '@opentui/core';
+import { ToolImages } from './tool-images.js';
+import { memo, useEffect, useState, Fragment } from 'react';
 import { useRenderer } from '@opentui/react';
 import { c } from '../theme.js';
 import { openLinkAtPointer } from '../utils/link-open.js';
@@ -22,7 +24,13 @@ function ChatAreaImpl({
 	onTaskClick?: (childSessionId: string) => void;
 }) {
 	const renderer = useRenderer();
-	const { width } = useStableTerminalDimensions();
+	const { width, height } = useStableTerminalDimensions();
+	const [capabilities, setCapabilities] = useState(renderer.capabilities);
+	useEffect(() => {
+		renderer.on('capabilities', setCapabilities);
+		return () => { renderer.off('capabilities', setCapabilities); };
+	}, [renderer]);
+	const protocol = resolveImageRenderProtocol('auto', capabilities, !!renderer.resolution);
 	const visible = messages.filter((msg) => {
 		if (msg.role === 'tool' && !showToolCalls) return false;
 		return true;
@@ -61,16 +69,20 @@ function ChatAreaImpl({
 					</box>
 				) : (
 					visible.map((msg, i) => (
-						<MessageView
-							key={msg.id}
-							width={width}
-							msg={msg}
-							showThinking={showThinking}
-							isFirst={i === 0}
-							isRevertPoint={msg.id === revertPoint}
-							onMessageClick={onMessageClick}
-							onTaskClick={onTaskClick}
-						/>
+						<Fragment key={msg.id}>
+							<MessageView
+								width={width}
+								msg={msg}
+								showThinking={showThinking}
+								isFirst={i === 0}
+								isRevertPoint={msg.id === revertPoint}
+								onMessageClick={onMessageClick}
+								onTaskClick={onTaskClick}
+							/>
+							{msg.role === 'tool' && !!msg.images?.length && (
+								<ToolImages images={msg.images} protocol={protocol} width={width} height={height} />
+							)}
+						</Fragment>
 					))
 				)}
 				{(showInterrupted || showError) && (

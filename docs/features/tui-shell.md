@@ -39,7 +39,7 @@ The [memory editor](memory-tool.md) manages profile, preferences, today’s work
 | --- | --- | --- | --- |
 | `launchTui.sessionId` | `string` | no | Declared in `TuiOptions`; unused by the implementation. |
 | `App.renderer` | `CliRenderer` | yes | Renderer created in `launchTui`; also used for `requestLive`/`dropLive` while streaming. |
-| `PromptBar.onSubmit` | `(payload: { text, attachments }) => void` | yes | Receives trimmed prompt text plus attachment records; `App` passes `handleSubmit`. |
+| `PromptBar.onSubmit` | `(payload: { text, attachments }) => void` | yes | Receives prompt text with large pastes expanded and whitespace preserved, plus attachment records. `App` passes `handleSubmit`. |
 | `PromptBar.onSubmitIntercept` | `(text) => boolean` | no | Returning `true` consumes the submit without sending (mid-text skill completion). |
 | `PromptBar.inputKey` | `string \| number` | yes | Textarea remount key; includes `submitKey` and `navKey` and differs between home and chat, so submitting or changing routes resets the input. |
 | `PromptBar.width` | `number \| 'auto'` | no | Home uses `min(68, termWidth - 8)`; chat uses `termWidth - 4`. |
@@ -71,7 +71,7 @@ The TUI shares model resolution, workspace tool discovery, request policy and ag
 2. `App` reads `useTerminalDimensions()` for width/height and is state-driven: `route` is `'home' | 'chat'`; `home` renders `HomeTitle`, a centered `PromptBar`, hints, a stats row, `Tips`, and a git-aware footer; `chat` renders `ChatArea`, `PendingQueue`, the prompt (or `SubagentNav` in a child view), and `ActivityFooter` (`app.tsx:95`, `:902-1065`).
 3. Prompt typing updates `draftText`/`draftCursor`; front-of-prompt slash input drives `SlashAutocomplete`, argument input drives `ArgAutocomplete` after `argCompleter`, and `@` drives `FileAutocomplete` (`app.tsx:755-805`).
 4. `PromptBar.handleSubmit` strips attachment badge text, trims, syncs extmarks, runs the intercept hook, clears extmarks, then calls `onSubmit` (`prompt-bar.tsx:265-279`).
-5. `handleSubmit` first tries slash dispatch when the text starts with `/` and has no attachments; unresolved heads produce a warning toast; otherwise it forwards to `submitPrompt` (`use-chat-submit.ts:781-810`).
+5. `handleSubmit` first tries slash dispatch when the text starts with `/` and has no attachments or folded pastes; unresolved heads produce a warning toast; otherwise it forwards to `submitPrompt` (`use-chat-submit.ts:781-810`).
 6. `submitPrompt` snapshots the turn configuration from refs, creates a session on first send, persists the user message, marks the session loading, routes to chat, and resolves the per-session agent (`use-chat-submit.ts:234-450`).
 7. Streaming projects `agent.run()` events into UI messages: assistant placeholder on `message_start`, text/blocks and partial tool arguments on `message_update`, final usage/duration/cost on assistant `message_end`, tool rows on `tool_execution_start|update|end`, and `Ready`/`Error` on `agent_end` (`use-chat-submit.ts:451-680`).
 8. While `isLoading`, an 80 ms spinner interval advances `SPINNER` and calls `renderer.requestLive()`; cleanup calls `renderer.dropLive()` (`app.tsx:382-391`). Streaming deltas are coalesced into one state commit per animation frame; the renderer runs at 60 fps while a turn streams and returns to 30 fps when idle. Markdown renders live throughout. Streaming bash, write, and edit previews set `drawUnstyledText={false}` so OpenTUI keeps the previous syntax-highlighted frame visible until the next highlight completes instead of flashing unstyled text on every delta. Tool card headers reserve the right-side status badge (`Exit N`, running/done) with `flexShrink={0}` and `wrapMode="none"`; titles, descriptions, command summaries, and file paths truncate with `…` instead of wrapping.
@@ -129,7 +129,7 @@ The TUI shares model resolution, workspace tool discovery, request policy and ag
 - Only one session is visible. Background sessions continue streaming but their events are applied to that session's state, not the visible one.
 - Exactly one `dialogStep` can be set at a time; the update dialog, message controls, permission dialog, and ask menu are independent booleans/objects and can render alongside a `dialogStep`.
 - Overlay ordering is implicit JSX order; there is no explicit z-index or focus stack.
-- The prompt textarea is capped at six lines; longer pasted text stays inline unless it resolves to a file or image attachment.
+- The prompt editor has a scrolling viewport. Large pasted text uses expandable marks. File and image badges remain separate.
 - Command execution errors are not converted into UI errors; they surface through the unhandled-rejection logger.
 - Home-route `ActivityFooter` is only rendered for `Error`/`Interrupted`, with `runningTools={0}` and empty metrics.
 
@@ -170,3 +170,7 @@ Pastes over 10 lines or 1,000 characters use virtual editor marks. Click Expand 
 ## Browse connected providers and models side by side
 
 The model switcher filters both panes and remembers selection by provider. F2 swaps detail views within two rows. F3 toggles a favorite. See the model service contract for pricing and local metrics.
+
+## Preview tool images inline on compatible terminals
+
+`components/chat-area.tsx` renders tool images after any tool card, including reads and replayed image-only results. OpenTUI selects Kitty or Sixel. Other terminals show metadata. The first preview opens automatically and the others start collapsed. Click the label to toggle. Previews use embedded bytes up to 16 MiB and fit within 44 columns and 10 rows. User image and file badges remain separate. See `tool-images.test.ts`.

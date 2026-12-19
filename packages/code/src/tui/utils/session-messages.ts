@@ -1,3 +1,4 @@
+import { toolResultImages, toolResultText } from '../live-tool-streaming.js';
 import { requestUsage } from './turn-usage.js';
 import type { FileContent, Message } from '@mohanscodex/spectra-ai';
 import type { ChatMessage } from '../types.js';
@@ -173,7 +174,8 @@ export function sdkMessagesToChatMessages(data: {
 		}
 		if (m.role === 'toolResult') {
 			const contentArr = Array.isArray(m.content) ? m.content : [];
-			const toolOutput = (contentArr[0] as Record<string, unknown>)?.text as string || '';
+			const toolOutput = toolResultText(contentArr);
+			const images = toolResultImages(contentArr);
 			const details = (m as Record<string, unknown>).details as Record<string, unknown> | undefined;
 			const detailArgs = details?.args;
 			const args = isRecord(detailArgs)
@@ -187,6 +189,7 @@ export function sdkMessagesToChatMessages(data: {
 				id,
 				role: 'tool' as const,
 				content: toolOutput,
+				...(images.length ? { images } : {}),
 				meta,
 				agent: typeof metadata.agent === 'string' ? metadata.agent : data.agent,
 				toolError: m.isError === true,
