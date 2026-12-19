@@ -16,6 +16,30 @@ export interface MemoryRecord {
 	readonly pinned?: boolean;
 }
 
+export interface MemorySearchRequest {
+	readonly query: string;
+	readonly scopes: readonly MemoryScope[];
+	readonly limit: number;
+	readonly signal?: AbortSignal;
+}
+
+export interface MemorySearchHit {
+	readonly scope: MemoryScope;
+	readonly key: string;
+	/** Higher is more relevant. Nonpositive and non-finite scores are ignored. */
+	readonly score: number;
+}
+
+/** Optional semantic or external index. Spectra verifies every hit against the configured store. */
+export interface MemorySearchAdapter {
+	search(request: MemorySearchRequest): Promise<readonly MemorySearchHit[]>;
+}
+
+export interface MemoryHybridWeights {
+	lexical?: number;
+	semantic?: number;
+}
+
 /** Scope IDs come from the trusted application, never from model-generated arguments. */
 export interface MemoryStore {
 	list(scope: MemoryScope, signal?: AbortSignal): Promise<readonly MemoryRecord[]>;
@@ -35,6 +59,12 @@ export interface AgentMemoryOptions {
 	autoRecall?: boolean;
 	/** Replace lexical ranking, including with an external semantic or hybrid scorer. Nonpositive scores are omitted. */
 	score?: (record: MemoryRecord, query: string, signal?: AbortSignal) => number | Promise<number>;
+	/** External semantic or hybrid index. Returned hits are ignored when the record no longer exists. */
+	search?: MemorySearchAdapter;
+	/** Blend validated external scores with lexical ranking. False trusts the adapter's ranking. */
+	hybrid?: boolean | MemoryHybridWeights;
+	/** Receives external retrieval failures after Spectra falls back to local lexical ranking. */
+	onError?: (error: unknown) => void;
 }
 
 function nonempty(value: string): string {
@@ -164,6 +194,40 @@ export function memoryQueryTerms(query: string): string[] {
 	return [...new Set(tokens.filter(t => !/^(a|an|the|and|or|what|how|do|to|is|of|in|on|for|we|are|my|it|i|can|you|this|that|with|about|please)$/.test(t)))].slice(0, 20);
 }
 
+function lexicalMemoryScore(record: Pick<MemoryRecord, 'key' | 'value'>, terms: readonly string[]): number {
+	if (!terms.length) return 1;
+	const text = `${record.key} ${record.value}`.toLowerCase();
+	let matches = 0;
+	for (const term of terms) {
+		if (text.includes(term)) matches += 1;
+	}
+	return matches / terms.length;
+}
+
+/** Fraction of unique query terms present in the record key or value. */
+export function memoryLexicalScore(record: Pick<MemoryRecord, 'key' | 'value'>, query: string): number {
+	return lexicalMemoryScore(record, memoryQueryTerms(query));
+}
+
+const DEFAULT_HYBRID_WEIGHTS = { lexical: 0.5, semantic: 0.5 } as const;
+
+type ResolvedHybridWeights = { lexical: number; semantic: number };
+
+function resolveHybridWeights(value: AgentMemoryOptions['hybrid']): ResolvedHybridWeights | null {
+	if (value === false) return null;
+	const weights = typeof value === 'object' ? value : {};
+	const lexical = weights.lexical ?? DEFAULT_HYBRID_WEIGHTS.lexical;
+	const semantic = weights.semantic ?? DEFAULT_HYBRID_WEIGHTS.semantic;
+	if (!Number.isFinite(lexical) || lexical < 0 || !Number.isFinite(semantic) || semantic < 0 || lexical + semantic <= 0) {
+		throw new RangeError('Memory hybrid weights must be finite, nonnegative, and sum above zero');
+	}
+	return { lexical, semantic };
+}
+
+function recordId(scope: MemoryScope, key: string): string {
+	return JSON.stringify([scope.kind, scope.id, key]);
+}
+
 export function memoryByteBudget(contextWindow?: number): number {
 	const window = contextWindow && Number.isFinite(contextWindow) ? contextWindow : 8192;
 	return Math.max(0, Math.min(8000, Math.floor(window * 0.15)));
@@ -217,6 +281,7 @@ export class AgentMemory {
 	private readonly store: MemoryStore;
 	private readonly readScopes: readonly MemoryScope[];
 	private readonly options: AgentMemoryOptions;
+	private readonly hybridWeights: ResolvedHybridWeights | null;
 
 	constructor(options: AgentMemoryOptions = {}) {
 		this.options = { ...options };
@@ -227,6 +292,8 @@ export class AgentMemory {
 		for (const n of [options.limit, options.maxBytes]) {
 			if (n !== undefined && (!Number.isSafeInteger(n) || n < 0)) throw new RangeError('Invalid memory limit');
 		}
+		if (options.score && options.search) throw new TypeError('Configure either memory score or search');
+		this.hybridWeights = resolveHybridWeights(options.hybrid);
 	}
 
 	/** Explicit upsert. Retaining a known key replaces its previous content in this scope. */
@@ -243,20 +310,79 @@ export class AgentMemory {
 		const limit = this.options.limit ?? 8;
 		if (!limit) return [];
 		const terms = memoryQueryTerms(query);
-		const hits: { record: MemoryRecord; score: number }[] = [];
+		const searchQuery = query.slice(0, 4096);
+		const hasSearchQuery = searchQuery.trim().length > 0;
+		const records = new Map<string, MemoryRecord>();
 		for (const scope of this.readScopes) {
-			const records = await this.store.list(scope, signal);
+			const stored = await this.store.list(scope, signal);
 			signal?.throwIfAborted();
-			for (const item of records) {
+			for (const item of stored) {
 				if (scopeKey(item.scope) !== scopeKey(scope)) continue;
 				const record = copyRecord(item);
-				const text = (record.key + ' ' + record.value).toLowerCase();
-				const score = record.pinned ? Number.MAX_VALUE : this.options.score
-					? await this.options.score(record, query, signal)
-					: terms.length ? terms.filter(t => text.includes(t)).length : 1;
-				signal?.throwIfAborted();
-				if (Number.isFinite(score) && score > 0) hits.push({ record, score });
+				const id = recordId(record.scope, record.key);
+				const previous = records.get(id);
+				if (!previous || record.updatedAt > previous.updatedAt) records.set(id, record);
 			}
+		}
+
+		const semantic = new Map<string, number>();
+		let semanticAvailable = Boolean(this.options.search);
+		if (this.options.search && hasSearchQuery) {
+			try {
+				const found = await this.options.search.search({
+					query: searchQuery,
+					scopes: this.readScopes,
+					limit,
+					signal,
+				});
+				signal?.throwIfAborted();
+				if (!Array.isArray(found)) throw new TypeError('Memory search adapter must return an array');
+				const validated: { id: string; score: number }[] = [];
+				for (const hit of found) {
+					if (!hit || typeof hit !== 'object') continue;
+					const scope = (hit as Partial<MemorySearchHit>).scope;
+					const key = (hit as Partial<MemorySearchHit>).key;
+					const score = (hit as Partial<MemorySearchHit>).score;
+					if (!scope || typeof key !== 'string' || !key.trim() || typeof score !== 'number' || !Number.isFinite(score) || score <= 0) continue;
+					let id: string;
+					try {
+						id = recordId(scope, key);
+					} catch {
+						continue;
+					}
+					if (records.has(id)) validated.push({ id, score });
+				}
+				const highest = validated.reduce((max, hit) => Math.max(max, hit.score), 0);
+				for (const hit of validated) {
+					semantic.set(hit.id, Math.max(semantic.get(hit.id) ?? 0, hit.score / highest));
+				}
+			} catch (error) {
+				if (signal?.aborted) throw error;
+				semanticAvailable = false;
+				this.options.onError?.(error);
+			}
+		}
+
+		const hits: { record: MemoryRecord; score: number }[] = [];
+		for (const record of records.values()) {
+			if (record.pinned) {
+				hits.push({ record, score: Number.MAX_VALUE });
+				continue;
+			}
+			let score: number;
+			if (this.options.score) {
+				score = await this.options.score(record, query, signal);
+			} else if (semanticAvailable && hasSearchQuery) {
+				const lexical = lexicalMemoryScore(record, terms);
+				const external = semantic.get(recordId(record.scope, record.key)) ?? 0;
+				score = this.hybridWeights
+					? lexical * this.hybridWeights.lexical + external * this.hybridWeights.semantic
+					: external;
+			} else {
+				score = lexicalMemoryScore(record, terms);
+			}
+			signal?.throwIfAborted();
+			if (Number.isFinite(score) && score > 0) hits.push({ record, score });
 		}
 		return hits.sort((a, b) => b.score - a.score || b.record.updatedAt - a.record.updatedAt ||
 			a.record.key.localeCompare(b.record.key)).slice(0, limit).map(hit => hit.record);

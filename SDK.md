@@ -30,6 +30,58 @@ console.log(parsed.object.answer);
 
 The existing agent package already handles model strings, structured generation, tool validation and streaming. Use the existing entry point to avoid another dependency. The optional instructions alias works in construction and reconfiguration. Explicit systemPrompt takes precedence. Use getApiKey for credential rotation, run for detailed events and restoreHistory to resume. No storage or extra model calls are required for the default loop. A structured response repair may generate another call. Set schemaRetries to zero to disable repairs.
 
+## Memory and external retrieval
+
+Memory is opt-in. The SDK supplies scoped note primitives and local adapters; it does not require a database, vector store, embedding service or extra model call.
+
+```ts
+import { Agent, AgentMemory, FileMemoryStore } from '@mohanscodex/spectra-agent';
+
+const scope = { kind: 'user' as const, id: 'me' };
+const store = new FileMemoryStore('./private-spectra-memory');
+const memory = new AgentMemory({ store, scope });
+await memory.retain('style', 'Prefer concise answers', { pinned: true });
+await memory.retain('style', 'Prefer concise, direct answers');
+console.log(await memory.recall('style'));
+await memory.forget('style');
+
+const agent = new Agent({
+  model: 'openai/gpt-4o-mini',
+  memory: { store, scope, autoRecall: true },
+});
+```
+
+`retain()` is an explicit upsert in the write scope. `forget()` removes one key and returns whether it existed. `recall()` reads only the exact `recallScopes` allowlist, deduplicates records and orders them by score, update time and key. `Agent` can inject recalled notes on a request-only copy of the latest user message without putting them into stored history.
+
+Pass an optional adapter to rank records from a semantic or already-hybrid external index:
+
+```ts
+import { AgentMemory, FileMemoryStore } from '@mohanscodex/spectra-agent';
+import type { MemoryScope, MemorySearchAdapter } from '@mohanscodex/spectra-agent';
+
+const scope: MemoryScope = { kind: 'user', id: 'me' };
+const store = new FileMemoryStore('./private-spectra-memory');
+const search: MemorySearchAdapter = {
+  async search({ scopes }) {
+    // Replace this fixture with your vector or hybrid index query.
+    const ranked = [{ key: 'theme', score: 0.92 }, { key: 'editor', score: 0.41 }];
+    return scopes.flatMap(scope => ranked.map(hit => ({ scope, ...hit })));
+  },
+};
+
+const hybrid = new AgentMemory({
+  store,
+  scope,
+  search,
+  hybrid: { lexical: 0.4, semantic: 0.6 },
+  onError: error => console.warn('memory index unavailable', error),
+});
+```
+
+The adapter receives at most 4096 query characters, the allowed scopes, the result limit and the abort signal. Spectra validates every hit against the configured store and allowed scopes, so stale index entries cannot restore a deleted note or read another scope. Positive hits are normalized by the highest score returned, optionally blended with local term coverage (`0.5`/`0.5` by default), and ranked. Set `hybrid: false` to trust the adapter's order alone. An adapter error invokes `onError` and falls back to local lexical ranking.
+
+Existing Spectra Code Markdown notes do not move automatically. A consumer migration should read them with the existing file policy and project each entry into a `MemoryStore` with stable application keys. Keep the Markdown files in place, preserve edits and removals on the next projection, and call `forget()` for entries deleted from the source. The integration test in `packages/code/src/__tests__/sdk-memory-migration.test.ts` verifies this for legacy `§` files, current Markdown targets, project isolation, edits, deletions and untouched source files. The full contract is in [Agent memory](docs/features/agent-memory.md).
+
 ## Context
 
 Pass `context: { compaction: true }` to Agent to enable provider summaries. A custom configuration such as `context: { compaction: { keepRecentTokens: 1024, summarize: async ({ messages }) => summarizeLocally(messages) } }` replaces that call. Set countTokens for your tokenizer, pinned to preserve messages and onUsage for auxiliary billing. Checkpoints contain conversation data and belong in trusted storage.

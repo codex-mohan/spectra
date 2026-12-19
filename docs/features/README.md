@@ -15,6 +15,7 @@ Rules:
 | Feature | Page | Source | Phase | Status |
 | --- | --- | --- | --- | --- |
 | Agent loop | [agent-loop.md](agent-loop.md) | `packages/agent/src/agent.ts` | 0 | documented |
+| Agent memory | [agent-memory.md](agent-memory.md) | `packages/agent/src/memory.ts` | SDK-3 | documented |
 | Providers | [providers.md](providers.md) | `packages/ai/src/providers/` | 0 | documented |
 | Tool registry | [tool-registry.md](tool-registry.md) | `packages/agent/src/define-tool.ts`, `packages/code/src/tools/index.ts` | 0 | documented |
 | Read tool | [read.md](read.md) | `packages/code/src/tools/read.ts` | 0 | documented |

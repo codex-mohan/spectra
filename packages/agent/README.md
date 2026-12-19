@@ -12,6 +12,7 @@ Orchestrates conversations with LLMs: streams responses, dispatches tool calls (
 - **Hooks** — `beforeToolCall` (block/modify), `afterToolCall` (modify results), `transformContext` (rewrite messages), `getApiKey` (dynamic key resolution).
 - **Steering & follow-up queues** — Inject messages mid-turn (`steer()`) or queue them for the next run (`followUp()`); queues drain reliably across tool turns.
 - **Subagent primitive** — `runSubagent()` creates bounded child agents with optional model override, timeout, token budget, event forwarding, and abort propagation.
+- **Opt-in scoped memory** — `AgentMemory` supports `working`, `session`, `user`, and `project` scopes with in-memory, atomic local-file, and external semantic or hybrid retrieval adapters.
 - **Automatic retry** — Exponential backoff (up to 3 retries) for transient API errors. Configurable max delay.
 - **Abort support** — `agent.abort()` cancels in-flight requests with `AbortController`.
 - **Subscriber pattern** — Push-based listeners for side-channel logging, metrics, or persistence.
@@ -74,6 +75,12 @@ for await (const event of agent.run("What's the weather in Tokyo?")) {
   }
 }
 ```
+
+## Memory
+
+Pass `memory: true` or `memory: { store, scope, ... }` to `Agent` to inject a bounded selection of saved notes into each model request. `AgentMemory` exposes explicit `retain()`, `recall()`, and `forget()` methods. Use `FileMemoryStore` for local persistence or supply a custom `MemoryStore`; an optional `MemorySearchAdapter` can rank records from an external semantic or hybrid index while Spectra verifies hits against the allowed scopes and live store.
+
+See [the SDK guide](../../SDK.md#memory-and-external-retrieval) for examples and the [feature contract](../../docs/features/agent-memory.md) for limits, errors, and security details.
 
 ## Architecture
 

@@ -145,6 +145,7 @@ export default defineConfig({
 					items: [
 						{ text: 'Index', link: '/features/' },
 						{ text: 'Agent Loop', link: '/features/agent-loop' },
+						{ text: 'Agent Memory', link: '/features/agent-memory' },
 						{ text: 'Providers', link: '/features/providers' },
 						{ text: 'Tool Registry', link: '/features/tool-registry' },
 						{ text: 'Read', link: '/features/read' },
