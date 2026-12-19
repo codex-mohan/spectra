@@ -1,3 +1,4 @@
+import { requestUsage } from '../utils/turn-usage.js';
 import { retainPreference } from '../../services/memory-retention.js';
 import { useRef, useCallback, useMemo } from 'react';
 import type { ChatMessage, ContentBlock, TodoState } from '../types.js';
@@ -579,7 +580,8 @@ Return ONLY the title text, nothing else.`;
 					}
 					if (ev.type === 'message_end' && ev.message.role === 'assistant' && currentAssistantId) {
 						const m = ev.message as AssistantMessage;
-						turnTotals.input += m.usage.input;
+						const turnTokens = requestUsage(m.usage, m.provider);
+						turnTotals.input += turnTokens.input;
 						turnTotals.output += m.usage.output;
 						turnTotals.cacheRead += m.usage.cacheRead;
 						turnTotals.cacheWrite += m.usage.cacheWrite;
@@ -601,7 +603,7 @@ Return ONLY the title text, nothing else.`;
 							blocks: displayBlocks,
 							streaming: false,
 							turnStatus: isError ? 'error' : undefined,
-							turnTokens: { input: m.usage.input, output: m.usage.output, cacheRead: m.usage.cacheRead, cacheWrite: m.usage.cacheWrite },
+							turnTokens,
 							turnDurationMs: Math.round(duration),
 						});
 
@@ -624,7 +626,7 @@ Return ONLY the title text, nothing else.`;
 							agent: persistedTurn.agent,
 							model: persistedTurn.model,
 							turnDurationMs: Math.round(duration),
-							turnTokens: { input: m.usage.input, output: m.usage.output, cacheRead: m.usage.cacheRead, cacheWrite: m.usage.cacheWrite },
+							turnTokens,
 							patch,
 							contextUsage,
 						},
@@ -633,7 +635,7 @@ Return ONLY the title text, nothing else.`;
 						const e = performance.now() - start;
 						sessionState.setElapsedMsIn(runSessionId, e);
 						const ot = m.usage.output;
-						if (ot > 0 && e > 0) sessionState.setTokPerSecIn(runSessionId, ot / (e / 1000));
+						if (e > 0) sessionState.setTokPerSecIn(runSessionId, turnTotals.output / (e / 1000));
 						if (contextUsage) sessionState.set(runSessionId, { contextUsage });
 						const currentContextTokens = contextUsage
 							? contextUsage.nonMessageTokens + contextUsage.messagesTokens

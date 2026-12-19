@@ -1,3 +1,4 @@
+import { requestUsage } from './turn-usage.js';
 import type { FileContent, Message } from '@mohanscodex/spectra-ai';
 import type { ChatMessage } from '../types.js';
 import { genId } from '../utils.js';
@@ -162,7 +163,10 @@ export function sdkMessagesToChatMessages(data: {
 				blocks,
 				model: (m.model as string) || data.model,
 				turnDurationMs: metadata.turnDurationMs as number | undefined,
-				turnTokens,
+				turnTokens: usage && typeof usage.input === 'number' && typeof usage.output === 'number'
+					? requestUsage({ ...turnTokens, input: usage.input, output: usage.output,
+						inputUncached: typeof usage.inputUncached === 'number' ? usage.inputUncached : undefined }, String(m.provider))
+					: turnTokens,
 				turnTotals,
 				agent: typeof metadata.agent === 'string' ? metadata.agent : data.agent,
 			};
@@ -198,6 +202,20 @@ export function sdkMessagesToChatMessages(data: {
 		}
 		return { id, role: 'user' as const, content: '', model: data.model };
 	});
+
+	// Rebuild old inclusive totals from the underlying calls when available.
+	let requests: ChatMessage[] = [];
+	for (const message of messages as ChatMessage[]) {
+		if (message.role === 'user' && !message.hiddenSystem) requests = [];
+		if (message.role !== 'assistant' || !message.turnTokens) continue;
+		requests.push(message);
+		if (message.turnTotals || message.turnStatus) {
+			if (requests.length > 1 || !message.turnTotals || message.turnTotals.output === message.turnTokens.output) {
+				message.turnTotals = sumTurnTokens(requests);
+			}
+			requests = [];
+		}
+	}
 
 	return { messages, tokenUsage: { input: maxInputTokens, output: outputTokens }, costSoFar };
 }

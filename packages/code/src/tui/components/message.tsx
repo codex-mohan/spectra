@@ -1,3 +1,4 @@
+import { formatUsage } from '../utils/turn-usage.js';
 import { memo, useEffect, useState } from 'react';
 import { c, mdStyle, mdStyleMuted, SPINNER } from '../theme.js';
 import type { ChatMessage, ContentBlock, TodoPhase, TodoState, TodoStatus } from '../types.js';
@@ -1064,7 +1065,7 @@ export function renderMessageView({
 					? `${msg.turnDurationMs}ms`
 					: null;
 		const footerTokens = msg.turnTotals ?? msg.turnTokens;
-		const tokensStr = footerTokens ? `↑${footerTokens.input} ↓${footerTokens.output}` : null;
+		const tokensStr = footerTokens ? formatUsage(footerTokens) : null;
 
 		return (
 			<box flexDirection="column" marginTop={mt}>

@@ -154,3 +154,7 @@ The TUI shares model resolution, workspace tool discovery, request policy and ag
 ## Request sizing
 
 The final tool registry controls built-in tool guidance, skill discovery hints and per-tool instructions. When the estimated fixed request exceeds 90% of the compaction threshold, the runtime uses shorter shared instructions and schema descriptions. Tool names, schema constraints and implementations stay available. Oversized project instruction files can be excerpted with their source paths for follow-up. The estimate is approximate. Large extension catalogs or a single very large user input can still exceed a model window.
+
+## Separate cached and uncached turn usage
+
+Turn footers sum uncached input (↑), generated output (↓), cache reads (⟳) and writes (↥) across calls. Context occupancy remains independent. `utils/turn-usage.ts` normalizes adapter usage for live and saved messages. `turn-usage.test.ts` covers inclusive and exclusive caches.
