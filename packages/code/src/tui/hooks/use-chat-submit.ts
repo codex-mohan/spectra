@@ -1,3 +1,4 @@
+import { TurnMeter } from '../../services/turn-meter.js';
 import { requestUsage } from '../utils/turn-usage.js';
 import { retainPreference } from '../../services/memory-retention.js';
 import { useRef, useCallback, useMemo } from 'react';
@@ -52,6 +53,7 @@ interface UseChatSubmitDeps {
 		effort: string | undefined,
 		history?: Message[],
 	) => Promise<any>;
+	getPromptEstimate: (id: string) => number;
 	recordContextUsage: (sessionId: string, assistant: AssistantMessage) => ContextUsageSnapshot | undefined;
 	selectedModel: string | null;
 	selectedModelRef: React.MutableRefObject<string | null>;
@@ -92,6 +94,7 @@ export function useChatSubmit(deps: UseChatSubmitDeps) {
 		currentTurnMsgIdRef,
 		revertPoint,
 	getOrCreateAgent,
+	getPromptEstimate,
 	recordContextUsage,
 	selectedModel: renderedSelectedModel,
 	selectedModelRef,
@@ -431,7 +434,11 @@ Return ONLY the title text, nothing else.`;
 
 			const start = performance.now();
 			let currentAssistantId: string | null = null;
-			const turnTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+			const meter = new TurnMeter();
+			const turnTotals = meter.total;
+			sessionState.set(runSessionId, { meter });
+			let lastAssistantId: string | null = null;
+			let interrupted = false;
 			currentTurnStartRef.current = start;
 
 			try {
@@ -497,6 +504,7 @@ Return ONLY the title text, nothing else.`;
 				};
 
 				for await (const ev of agent.run(userMsg)) {
+					meter.observe(ev, ev.type === 'message_start' ? getPromptEstimate(runSessionId) : 0);
 					if (ev.type === 'message_end' && ev.message.role === 'user' && steeringMessagesRef.current.has(ev.message)) {
 						steeringMessagesRef.current.delete(ev.message);
 						const display = steeringDisplaysRef.current.get(ev.message);
@@ -528,7 +536,7 @@ Return ONLY the title text, nothing else.`;
 					if (ev.type === 'message_start' && ev.message.role === 'assistant') {
 						partialToolJson.current.clear();
 						const newId = genId();
-						currentAssistantId = newId;
+						currentAssistantId = lastAssistantId = newId;
 						currentTurnMsgIdRef.current = newId;
 						streamingIdRef.current = newId;
 						sessionState.addMessageTo(runSessionId, {
@@ -581,10 +589,7 @@ Return ONLY the title text, nothing else.`;
 					if (ev.type === 'message_end' && ev.message.role === 'assistant' && currentAssistantId) {
 						const m = ev.message as AssistantMessage;
 						const turnTokens = requestUsage(m.usage, m.provider);
-						turnTotals.input += turnTokens.input;
-						turnTotals.output += m.usage.output;
-						turnTotals.cacheRead += m.usage.cacheRead;
-						turnTotals.cacheWrite += m.usage.cacheWrite;
+						interrupted = m.stopReason === 'aborted';
 						const contextUsage = recordContextUsage(runSessionId, m);
 						const blocks = getMessageBlocks(m);
 						const isError = m.stopReason === 'error' || m.stopReason === 'aborted';
@@ -596,7 +601,8 @@ Return ONLY the title text, nothing else.`;
 							.filter((b): b is ContentBlock & { type: 'text' } => b.type === 'text')
 							.map((b) => b.content)
 							.join('\n');
-						const duration = performance.now() - (currentTurnStartRef.current ?? start);
+						const duration = performance.now() - start;
+						const reported = { ...turnTotals };
 						flushQueuedPatches();
 						sessionState.updateMessageIn(runSessionId, currentAssistantId, {
 							content: textContent,
@@ -604,6 +610,7 @@ Return ONLY the title text, nothing else.`;
 							streaming: false,
 							turnStatus: isError ? 'error' : undefined,
 							turnTokens,
+							turnTotals: reported,
 							turnDurationMs: Math.round(duration),
 						});
 
@@ -648,7 +655,7 @@ Return ONLY the title text, nothing else.`;
 							provider: persistedTurn.provider,
 							model: persistedTurn.model,
 							sessionId: runSessionId,
-							inputTokens: m.usage.input,
+							inputTokens: turnTokens.input,
 							outputTokens: m.usage.output,
 							cacheReadTokens: m.usage.cacheRead,
 							cacheWriteTokens: m.usage.cacheWrite,
@@ -673,12 +680,13 @@ Return ONLY the title text, nothing else.`;
 							sessionState.updateMessageIn(runSessionId, tuiId, { toolExecutionStarted: true });
 						}
 					}
-					if (ev.type === 'tool_execution_update' && getToolStreamingDisplay(ev.toolName)?.output) {
+					if (ev.type === 'tool_execution_update' && (ev.toolName === 'task' || getToolStreamingDisplay(ev.toolName)?.output)) {
 						const tuiId = toolMsgMap.current.get(ev.toolCallId);
 						if (tuiId) {
 							const partialDetails = isRecord(ev.partialResult.details) ? ev.partialResult.details : undefined;
 							queuePatch(runSessionId, tuiId, {
 								content: toolResultText(ev.partialResult.content),
+								...(ev.toolName === 'task' ? { toolDetails: partialDetails } : {}),
 								streaming: true,
 								toolExecutionStarted: true,
 								...(typeof partialDetails?.exitCode === 'number' ? { exitCode: partialDetails.exitCode } : {}),
@@ -741,6 +749,12 @@ Return ONLY the title text, nothing else.`;
 						}
 					}
 					if (ev.type === 'agent_end') {
+						meter.finish();
+						const turnDurationMs = Math.round(meter.snapshot().elapsedMs);
+						if (lastAssistantId) {
+							sessionState.updateMessageIn(runSessionId, lastAssistantId, { turnDurationMs });
+							updateLastAssistantMeta(runSessionId, { turnDurationMs });
+						}
 						void browserManager.freezeSession(runSessionId);
 						const errMsg = agent.errorMessage;
 						const last = ev.messages.at(-1);
@@ -752,16 +766,20 @@ Return ONLY the title text, nothing else.`;
 							}
 						}
 						void pluginHost.runTurnEnd(runSessionId, errMsg);
-						if (errMsg) {
+						if (interrupted || sessionState.getState(runSessionId).status === 'Interrupted') {
+							sessionState.setStatusIn(runSessionId, 'Interrupted');
+							if (lastAssistantId) sessionState.updateMessageIn(runSessionId, lastAssistantId, { turnStatus: 'interrupted', turnTotals });
+							updateLastAssistantMeta(runSessionId, { turnStatus: 'interrupted', turnTotals });
+						} else if (errMsg) {
 							sessionState.setStatusIn(runSessionId, 'Error');
-							if (currentTurnMsgIdRef.current) {
-								sessionState.updateMessageIn(runSessionId, currentTurnMsgIdRef.current, { turnStatus: 'error', turnTotals });
+							if (lastAssistantId) {
+								sessionState.updateMessageIn(runSessionId, lastAssistantId, { turnStatus: 'error', turnTotals });
 							}
 							updateLastAssistantMeta(runSessionId, { turnStatus: 'error', turnTotals });
 						} else {
 							sessionState.setStatusIn(runSessionId, 'Ready');
-							if (currentTurnMsgIdRef.current) {
-								sessionState.updateMessageIn(runSessionId, currentTurnMsgIdRef.current, { turnStatus: 'completed', turnTotals });
+							if (lastAssistantId) {
+								sessionState.updateMessageIn(runSessionId, lastAssistantId, { turnStatus: 'completed', turnTotals });
 							}
 							updateLastAssistantMeta(runSessionId, { turnStatus: 'completed', turnTotals });
 						}
@@ -802,14 +820,15 @@ Return ONLY the title text, nothing else.`;
 					});
 				}
 				persistMessage(runSessionId, errorAssistant);
-				if (currentTurnMsgIdRef.current) {
-					sessionState.updateMessageIn(runSessionId, currentTurnMsgIdRef.current, { turnStatus: 'error', streaming: false, turnTotals });
+				if (lastAssistantId) {
+					sessionState.updateMessageIn(runSessionId, lastAssistantId, { turnStatus: 'error', streaming: false, turnTotals });
 				}
 				updateLastAssistantMeta(runSessionId, { turnStatus: 'error', turnTotals });
 				sessionState.setStatusIn(runSessionId, 'Error');
 			} finally {
 				flushQueuedPatches();
 				preEditSnapshotRef.current = undefined;
+				meter.finish();
 				sessionState.setLoadingIn(runSessionId, false);
 				streamingSessionsRef.current.delete(runSessionId);
 				isStreamingRef.current = streamingSessionsRef.current.size > 0;

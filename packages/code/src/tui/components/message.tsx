@@ -1,3 +1,5 @@
+import { jobMeters } from '../../services/turn-meter.js';
+import { jobRegistry } from '../../services/job-registry.js';
 import { formatUsage } from '../utils/turn-usage.js';
 import { memo, useEffect, useState } from 'react';
 import { c, mdStyle, mdStyleMuted, SPINNER } from '../theme.js';
@@ -75,6 +77,28 @@ function DiffContent(props: { text: string; filePath?: string }) {
 }
 
 /** Braille spinner used in tool headers while a tool is still running. Reserves the right-edge status slot. */
+function JobProgress({ ids }: { ids: string[] }) {
+	const [, refresh] = useState(0);
+	const jobs = ids.flatMap(id => jobRegistry.get(id) ?? []);
+	const active = jobs.some(job => job.state === 'queued' || job.state === 'running');
+	useEffect(() => {
+		if (!active) return;
+		const timer = setInterval(() => refresh(n => n + 1), 100);
+		return () => clearInterval(timer);
+	}, [active]);
+	return <>{jobs.map(job => {
+		const meter = jobMeters.get(job);
+		const usage = meter?.snapshot();
+		const running = job.state === 'running';
+		return <box key={job.id} flexDirection="row" paddingLeft={2} height={1} gap={1}>
+			{running && <ToolSpinner color={c.accent} />}
+			<text fg={c.subtext} wrapMode="none" truncate flexShrink={1}>{job.description}</text>
+			<text fg={c.dim} flexShrink={0}>{running ? meter?.activity ?? 'Starting' : job.state}
+				{usage ? ' · ' + (usage.elapsedMs / 1000).toFixed(1) + 's · ' + (usage.estimated ? '~' : '') + formatUsage(usage) : ''}</text>
+		</box>;
+	})}</>;
+}
+
 function ToolSpinner({ color = c.accent, leading = false }: { color?: string; leading?: boolean }) {
 	const [frame, setFrame] = useState(0);
 	useEffect(() => {
@@ -1268,6 +1292,8 @@ export function renderMessageView({
 			const isBackground = msg.background === true;
 			const clickable = !!(childSessionId && onTaskClick);
 			const isRunningInBackground = isBackground && !output;
+			const jobs = Array.isArray(msg.toolDetails?.jobs) ? msg.toolDetails.jobs.filter((id): id is string => typeof id === 'string') : [];
+			const progress = jobs.length ? <JobProgress ids={jobs} /> : null;
 
 			if (!output) {
 				return (
@@ -1294,6 +1320,7 @@ export function renderMessageView({
 								<text fg={c.accent}>(running...)</text>
 							)}
 						</box>
+						{progress}
 						{clickable && (
 							<box paddingLeft={2}>
 								<text fg={c.dim}>{isBackground ? 'click to open · bg' : 'click to open'}</text>
@@ -1320,9 +1347,10 @@ export function renderMessageView({
 					<box flexDirection="row" gap={1} paddingLeft={1}>
 						<text fg={borderColor} flexShrink={0}>{toolError ? '!' : '◆'}</text>
 						<text fg={c.dim} wrapMode="none" truncate flexShrink={1}>{title}</text>
-						<text fg={statusColor} flexShrink={0} wrapMode="none">{toolError ? '(failed)' : '(done)'}</text>
+						<text fg={statusColor} flexShrink={0} wrapMode="none">{toolError ? '(failed)' : isBackground ? '(background)' : '(done)'}</text>
 						{clickable && <text fg={c.accent}>· click to open</text>}
 					</box>
+					{progress}
 					<box paddingLeft={2}>
 						<markdown
 							content={prepareMarkdown(output)}

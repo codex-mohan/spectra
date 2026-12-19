@@ -3,6 +3,7 @@ import type { ChatMessage, PendingQueueMessage } from '../types.js';
 import type { ContextUsageSnapshot } from '../../services/context-usage.js';
 
 export interface SessionViewState {
+	meter?: import('../../services/turn-meter.js').TurnMeter;
 	messages: ChatMessage[];
 	pendingSteering: PendingQueueMessage[];
 	pendingFollowUp: PendingQueueMessage[];

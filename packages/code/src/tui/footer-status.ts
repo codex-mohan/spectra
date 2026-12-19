@@ -12,13 +12,14 @@ export function resolveFooterStatus(input: {
 	permissionPending: boolean;
 	questionPending: boolean;
 	runningTools: number;
+	activity?: string;
 	pendingSteering?: number;
 }): FooterStatus {
 	if (input.permissionPending) return { text: 'Waiting', message: 'Permission required', tone: 'warn', busy: false };
 	if (input.questionPending) return { text: 'Waiting', message: 'Your answer is needed', tone: 'warn', busy: false };
 	if (input.isLoading) {
 		return {
-			text: input.runningTools > 0 ? 'Running tools' : 'Streaming', tone: 'accent', busy: true,
+			text: input.activity ?? (input.runningTools > 0 ? 'Running tools' : 'Streaming'), tone: 'accent', busy: true,
 			message: input.pendingSteering ? 'Steering queued for next step' : '',
 		};
 	}

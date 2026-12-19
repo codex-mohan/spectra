@@ -34,7 +34,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | Phase | Scope | Size | Status | Depends on |
 |---|---|---|---|---|
 | UI1 | Separate cache reads from turn usage on stream and replay | M | done | 0 |
-| UI2 | Show live turn and child activity | M | planned | UI1 |
+| UI2 | Show live turn and child activity | M | done | UI1 |
 | UI3 | Fold large text and scroll the editor | M | planned | UI2 |
 | UI4 | Browse providers with compact model stats | M | planned | UI3 |
 | UI5 | Preview tool images in capable terminals | M | planned | UI4 |

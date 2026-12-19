@@ -1,3 +1,4 @@
+import { TurnMeter, jobMeters } from '../services/turn-meter.js';
 import { prepareInstructions, requestHooks } from '../services/request-policy.js';
 import { filterToolsByDefinition } from '../agents/tool-filter.js';
 import { z } from 'zod';
@@ -257,6 +258,7 @@ Set background=true to return immediately with job ids; use the job tool to insp
 				prepared.push({ item, agentName, def, childId: child?.id, jobId, prompt });
 			}
 
+			ctx.onUpdate?.({ content: [], details: { jobs: prepared.map(entry => entry.jobId) } });
 			const session = sessionStore?.get(owner);
 			const cwd = session?.directory || config.cwd || process.cwd();
 			const loadedConfig = loadConfig(cwd);
@@ -279,6 +281,8 @@ Set background=true to return immediately with job ids; use the job tool to insp
 					.filter(tool => !['ask', 'propose_skill'].includes(tool.name) && (loadedConfig.memory?.enabled !== false || tool.name !== 'memory'));
 				const tools = parentRoles.reduce((allowed, role) => filterToolsByDefinition(allowed, role), pool);
 
+				const meter = new TurnMeter();
+				jobMeters.set(job, meter);
 				const deadline = maxRuntimeMs ? setTimeout(() => controller.abort(), maxRuntimeMs) : undefined;
 				let attempt = 0;
 				let result;
@@ -294,10 +298,12 @@ Set background=true to return immediately with job ids; use the job tool to insp
 						}, controller.signal, {
 							...(resumeMessages && attempt === 1 ? { resumeMessages } : {}),
 							onAgent: (agent) => setActiveAgent(entry.jobId, agent),
+							onEvent: event => meter.observe(event, Math.ceil(text.length / 4)),
 						}),
 							text,
 						);
 					} catch (error) {
+						meter.finish();
 						clearTimeout(deadline);
 						const message = error instanceof Error ? error.message : String(error);
 						jobRegistry.fail(entry.jobId, generation, message);
@@ -312,6 +318,7 @@ Set background=true to return immediately with job ids; use the job tool to insp
 					await new Promise<void>((resolve) => setTimeout(resolve, 500));
 				}
 
+				meter.finish();
 				clearTimeout(deadline);
 				clearActiveAgent(entry.jobId);
 				controllers.delete(entry.jobId);
@@ -387,7 +394,7 @@ Set background=true to return immediately with job ids; use the job tool to insp
 				void mapLimit(prepared, concurrency, (entry) => runAttempt(entry, entry.prompt));
 				return textResult(
 					`Started ${prepared.length} background task(s):\n${prepared.map((entry) => `- ${entry.jobId} (${entry.agentName}) ${entry.item.description}`).join('\n')}\nUse the job tool to inspect or wait.`,
-					{ jobs: prepared.map((entry) => entry.jobId) },
+					{ background: true, jobs: prepared.map((entry) => entry.jobId) },
 				);
 			}
 
@@ -397,7 +404,7 @@ Set background=true to return immediately with job ids; use the job tool to insp
 			const text = results.map((job) => `## ${job.description}\n${job.result ?? job.error ?? '(no output)'}`).join('\n\n');
 			return failed.length > 0 && results.every((job) => job.state === 'failed')
 				? errorResult(text)
-				: textResult(text, { results: results.map((job) => ({ id: job.id, state: job.state, childSessionId: job.childSessionId })) });
+				: textResult(text, { jobs: prepared.map(entry => entry.jobId), results: results.map((job) => ({ id: job.id, state: job.state, childSessionId: job.childSessionId })) });
 		},
 	};
 }

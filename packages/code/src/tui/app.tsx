@@ -169,7 +169,10 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 	const isLoading = sessionState.activeState.isLoading;
 	const status = sessionState.activeState.status;
 	const tokenUsage = sessionState.activeState.tokenUsage;
-	const elapsedMs = sessionState.activeState.elapsedMs;
+	const meter = sessionState.activeState.meter;
+	const live = meter?.snapshot();
+	const elapsedMs = live?.elapsedMs ?? sessionState.activeState.elapsedMs;
+	const lastTurn = useMemo(() => messages.slice().reverse().find(m => m.role === 'assistant')?.turnTotals, [messages]);
 	const tokPerSec = sessionState.activeState.tokPerSec;
 	const selectedAgent = sessionState.activeState.selectedAgent;
 	const turnCount = messages.filter((m: any) => m.role === 'user').length;
@@ -510,7 +513,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 	// --- Hooks (order matters for ref lifecycle) ---
 
 
-	const { agentsMapRef, getOrCreateAgent, refreshAgents, restoreSessionHistory, abortSession, removeSessionAgent, recordContextUsage } = useAgent({
+	const { agentsMapRef, getOrCreateAgent, refreshAgents, restoreSessionHistory, abortSession, removeSessionAgent, getPromptEstimate, recordContextUsage } = useAgent({
 		securityRef,
 		securityConfig,
 		enqueuePermission,
@@ -712,6 +715,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		currentTurnMsgIdRef,
 		revertPoint,
 		getOrCreateAgent,
+		getPromptEstimate,
 		recordContextUsage,
 		selectedModel,
 		provider,
@@ -1205,7 +1209,9 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 								thinkingEffort={thinkingEffort}
 								initialValue={revertDraftRef.current || ''}
 								elapsedMs={elapsedMs}
-								tokenUsage={tokenUsage}
+								tokenUsage={live ?? lastTurn ?? { input: 0, output: 0 }}
+								speed={isLoading ? live?.speed : undefined}
+								estimated={live?.estimated}
 								width={termWidth - 4}
 								focused={!dialogStep && !askRequest && !showCmd && !msgControls && !permissionRequest}
 								onTextChange={handlePromptTextChange}
@@ -1224,7 +1230,9 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 							permissionPending={!!permissionRequest}
 							questionPending={!!askRequest}
 							runningTools={messages.filter((message) => message.role === 'tool' && message.streaming && message.toolExecutionStarted).length}
-							spinner={SPINNER[spinnerFrame]}
+							activity={meter?.activity}
+							spinner={meter?.activity === 'Thinking' || meter?.activity === 'Composing'
+								? ['✧', '✦', '✳', '✴', '✳', '✦'][spinnerFrame % 6] : SPINNER[spinnerFrame]}
 							metrics={(() => {
 								const used = contextBreakdown?.usedTokens ?? tokenUsage.input;
 								if (used <= 0) return '';

@@ -394,6 +394,10 @@ export function useAgent(deps: UseAgentDeps) {
 		restoreSessionHistory,
 		abortSession,
 		removeSessionAgent,
+		getPromptEstimate: (id: string) => {
+			const snapshot = preparedContextRef.current.get(id + ':session');
+			return snapshot ? snapshot.nonMessageTokens + snapshot.preparedMessagesTokens : 0;
+		},
 		recordContextUsage,
 		getContextUsage,
 		contextUsageRef,

@@ -56,7 +56,7 @@ describe('drafts typed during a response', () => {
 			selectedProviderRef: ref('openai'), thinkingEffortRef: ref(undefined),
 			revertPoint: null,
 			sessionStore: ref({ get: () => undefined, addMessage: vi.fn() }),
-			sessionState: { addMessageTo: vi.fn(), setLoadingIn, setStatusIn: vi.fn() },
+			sessionState: { set: vi.fn(), getState: () => ({ status: 'Streaming' }), addMessageTo: vi.fn(), setLoadingIn, setStatusIn: vi.fn() },
 			snapshotManager: ref({ track: async () => undefined }),
 			promptHistoryService: ref({ append: vi.fn() }),
 			isStreamingRef: ref(false), currentTurnStartRef: ref(null), currentTurnMsgIdRef: ref(null),
@@ -68,7 +68,7 @@ describe('drafts typed during a response', () => {
 					started();
 					await pending;
 					if (outcome === 'error') throw new Error('stream failed');
-					if (outcome === 'completed') yield { type: 'agent_end' };
+					if (outcome === 'completed') yield { type: 'agent_end', messages: [] };
 				},
 			}),
 		} as unknown as Parameters<typeof useChatSubmit>[0]);

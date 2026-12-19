@@ -158,3 +158,7 @@ The final tool registry controls built-in tool guidance, skill discovery hints a
 ## Separate cached and uncached turn usage
 
 Turn footers sum uncached input (↑), generated output (↓), cache reads (⟳) and writes (↥) across calls. Context occupancy remains independent. `utils/turn-usage.ts` normalizes adapter usage for live and saved messages. `turn-usage.test.ts` covers inclusive and exclusive caches.
+
+## Show live turn and subagent activity
+
+`services/turn-meter.ts` consumes each run independently. The prompt shows elapsed time, usage and average output per elapsed second. A tilde marks pending estimates from prepared input and streamed deltas. Completion replaces estimates with reported usage. Child job rows update independently and exclude child calls from the parent counters. Spinner activity stays below the prompt. See `turn-usage.test.ts`.

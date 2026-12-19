@@ -17,3 +17,22 @@ it('keeps exclusive input and cache writes separate', () => {
 	expect(formatUsage(requestUsage({ input: 23, cacheRead: 120, cacheWrite: 90, output: 5 }, 'anthropic')))
 		.toBe('↑23 ↓5 ⟳120 ↥90');
 });
+
+import { TurnMeter } from '../services/turn-meter.js';
+import type { AgentEvent } from '@mohanscodex/spectra-agent';
+
+it('smooths partial usage, then replaces it with the exact call once', () => {
+	const meter = new TurnMeter();
+	const message = { role: 'assistant', provider: 'opencode-go', usage: { input: 0, output: 0 } };
+	meter.observe({ type: 'message_start', message } as AgentEvent, 1200);
+	meter.observe({ type: 'message_update', message, assistantMessageEvent: { type: 'toolcall_delta', delta: 'x'.repeat(400) } } as AgentEvent);
+	const now = performance.now();
+	const first = meter.snapshot(now + 50);
+	expect(first.output).toBeGreaterThan(0);
+	expect(meter.snapshot(now + 100).output).toBeGreaterThan(first.output);
+	message.usage = { input: 9591, output: 222 };
+	const end = { type: 'message_end', message: { ...message, usage: { ...message.usage, cacheRead: 9216 } } } as AgentEvent;
+	meter.observe(end);
+	meter.finish();
+	expect(meter.snapshot()).toMatchObject({ estimated: false, input: 375, output: 222, cacheRead: 9216 });
+});

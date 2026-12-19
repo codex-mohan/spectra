@@ -1,3 +1,4 @@
+import { cacheLabel, type TurnUsage } from './utils/turn-usage.js';
 import { memo, useRef, useEffect, useState, useCallback } from 'react';
 import { SyntaxStyle } from '@opentui/core';
 import type { FileContent } from '@mohanscodex/spectra-ai';
@@ -43,7 +44,9 @@ export interface PromptBarProps {
 	initialValue?: string;
 	width?: number | 'auto';
 	elapsedMs?: number | null;
-	tokenUsage?: { input: number; output: number };
+	tokenUsage?: TurnUsage;
+	speed?: number;
+	estimated?: boolean;
 	focused?: boolean;
 	/** Left strip color for the active agent. */
 	accentColor?: string;
@@ -366,17 +369,19 @@ export function renderPromptBar(props: PromptBarProps) {
 						</box>
 						<box height={1} />
 						<box flexDirection="row" justifyContent="space-between" alignItems="center" height={1}>
-							<box flexDirection="row" gap={2} alignItems="center">
+							<box flexDirection="row" gap={2} alignItems="center" flexShrink={1} overflow="hidden" height={1}>
 								<text fg={barColor}>{titlecase(agent)}</text>
 								<text fg={c.dim}>{model}</text>
 								<text fg={c.subtext}>{provider}</text>
 								{thinkingEffort && thinkingEffort !== 'none' && <text fg={c.warn}>{thinkingEffort}</text>}
 							</box>
 							{tokenUsage && (
-								<box flexDirection="row" gap={1} height={1}>
+								<box flexDirection="row" gap={1} height={1} flexShrink={0}>
 									{elapsedMs != null && <text fg={c.dim}>{(elapsedMs / 1000).toFixed(1)}s</text>}
-									<text fg="#6ABFA0">↑{tokenUsage.input}</text>
+									<text fg="#6ABFA0">{props.estimated ? '~' : ''}↑{tokenUsage.input}</text>
 									<text fg="#D0A880">↓{tokenUsage.output}</text>
+									{cacheLabel(tokenUsage) && <text fg={c.subtext}>{cacheLabel(tokenUsage)}</text>}
+									{!!props.speed && Number(width) >= 78 && <text fg={c.dim}>{props.speed} t/s</text>}
 								</box>
 							)}
 						</box>

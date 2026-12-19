@@ -77,3 +77,5 @@ Subagents refresh workspace-only [memory](memory-tool.md) for each model request
 - Foreground fan-out keeps the turn open until every item settles; use `background: true` for work that must outlive the turn.
 - Child event streaming is tailed from the child session store; it is not a separate IPC channel.
 - Retry is limited to one retry for transport-style failures with no committed assistant output.
+
+Task cards show per-job runtime, current activity and token counters from the child event stream. Runtime meters are process-local and do not issue database writes on each delta.
