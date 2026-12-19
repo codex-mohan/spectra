@@ -16,6 +16,11 @@ export type { RedisSessionStoreConfig } from './redis-session-store.js';
 export { SseBridge, createSseResponse } from './sse-bridge.js';
 export type { SseWriter } from './sse-bridge.js';
 export { HealthProbe } from './health-probe.js';
+export {
+	WorkflowEngine,
+	InMemoryWorkflowStore,
+	FileWorkflowStore,
+} from './workflow.js';
 
 export type {
 	Session,
@@ -56,3 +61,24 @@ export type {
 	ConnectionBridge,
 	JobQueue,
 } from './types.js';
+
+export type {
+	WorkflowIdempotency,
+	WorkflowTaskContext,
+	WorkflowPlanContext,
+	WorkflowTaskStep,
+	WorkflowParallelStep,
+	WorkflowBranchStep,
+	WorkflowHumanStep,
+	WorkflowStep,
+	WorkflowDefinition,
+	WorkflowRunStatus,
+	WorkflowCheckpointStatus,
+	WorkflowCheckpoint,
+	WorkflowWaiting,
+	WorkflowRun,
+	WorkflowStore,
+	WorkflowHandle,
+	WorkflowStartOptions,
+	WorkflowResumeOptions,
+} from './workflow.js';

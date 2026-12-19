@@ -52,6 +52,8 @@ try {
 	run('node "' + tsc + '" --noEmit --skipLibCheck --strict --target es2022 --module nodenext ' + files.join(' '));
 	run(install + tarballs.join(' '));
 	run(`node --input-type=module -e "import {SessionManager} from '@mohanscodex/spectra-app'; import {loadConfig,SessionStore} from '@mohanscodex/spectra-code'; new SessionManager({model:'anthropic/claude-3-haiku-20240307'}); if ([loadConfig,SessionStore].some(v => typeof v !== 'function')) throw Error('Invalid exports')"`);
+	cpSync(join(root, 'scripts/app-consumer.mjs'), join(temp, 'app-verify.mjs'));
+	run('node app-verify.mjs');
 	if (existsSync(join(temp, 'state', 'jobs.db'))) throw new Error('Package import opened the job store');
 	console.log('All package imports passed');
 } finally {

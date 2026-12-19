@@ -68,7 +68,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 
 **Phase 9 progress.** Structured memory (9C), the [runtime audit](AUDIT-9A.md) (9A) and the [shared runtime and headless CLI](docs/features/headless.md) (9B) are complete. Phase 9D remains planned.
 
-**SDK work.** [SDK-1, SDK-2 and SDK-3](#sdk-delivery-track) are complete for the TypeScript SDK. SDK-4 and SDK-5 are implementation-complete pending the deferred documentation pass.
+**SDK work.** [SDK-1, SDK-2 and SDK-3](#sdk-delivery-track) are complete for the TypeScript SDK. SDK-4 through SDK-6 are implementation-complete pending the deferred documentation pass.
 
 **Tracking rule** — Keep scheduled work here and unscheduled ideas in [TODO.md](TODO.md). The global checks above apply alongside each phase's verification. For Phase 9, update the slice row and its feature contracts with each completed slice.
 
@@ -992,7 +992,7 @@ Recorded 2026-12-18. This track brings Phase 13 design and implementation forwar
 | SDK-3 | Memory interfaces and storage adapters | done | SDK-1, SDK-2, 9C | 10, 13 |
 | SDK-4 | Tool management, middleware and permissions | done (docs deferred) | SDK-1 | 9B, 10, 15 |
 | SDK-5 | Execution budgets, reliability and routing | done (docs deferred) | SDK-2, SDK-4 | 11, 12 |
-| SDK-6 | Durable workflows and persistent agents | planned | SDK-3, SDK-5 | 14 |
+| SDK-6 | Durable workflows and persistent agents | done (docs deferred) | SDK-3, SDK-5 | 14 |
 | SDK-7 | Scheduling and event triggers | planned | SDK-6 | 14, 15 |
 | SDK-8 | Observability, replay, evaluation and documentation | planned | SDK-1 through SDK-7 | 9D, 13, 14 |
 
@@ -1028,13 +1028,14 @@ The following inventory reconciles the reusable pieces in `ae9fe52` with the rem
 | SDK-3 | `AgentMemory`, working/session/user/project scopes, in-memory and file stores, explicit corrections and deletion, opt-out, restart and custom ranking. The coding app retains Markdown plus SQLite search. | Complete. External semantic/hybrid adapter contract, stale-hit filtering, lexical fallback, Markdown migration verification and consumer adapter documentation are implemented and tested. |
 | SDK-4 | `ToolRegistry`, lazy loading, collision checks, `toolsFromMcp`, middleware, approval, sandbox delegation, schema checks, output bounds and MCP abort propagation. | Complete for code and tests. The installed consumer exercises discovery, validation, policy inheritance, sandbox delegation, output caps and MCP approval; a real MCP transport test proves schema preservation, approval gating and cancellation. Consumer documentation is deferred to the requested documentation/website pass. |
 | SDK-5 | `RunBudget`, child ledgers, capability-aware route selection, guarded fallback and model fallback helpers. | Complete for code and tests. The shared ledger covers agent turns, retries, structured-output repairs, compaction summaries and subagents; deadlines cancel in-flight work, tool batches reserve atomically, and committed partial responses cannot trigger duplicate routes. Consumer documentation is deferred to the requested documentation/website pass. |
+| SDK-6 | `WorkflowEngine`, `InMemoryWorkflowStore`, `FileWorkflowStore`, task/parallel/branch/human steps, retries, background handles, cancellation and recovery. | Complete for code and tests. Durable checkpoints, restart recovery, persisted branch choices, safe/keyed retry gates, human resume and unsafe-interruption review are verified. Consumer documentation is deferred to the requested documentation/website pass. |
 
 ### Remaining milestone acceptance
 
 SDK-3 is complete. `AgentMemory` offers working, session, user and project scopes with explicit retention, retrieval, correction and deletion, in-memory and persistent stores, external semantic/hybrid retrieval adapters, stale-hit protection and lexical fallback. Its [feature contract](docs/features/agent-memory.md) and `SDK.md` document consumer adapters, and the migration test preserves existing Markdown notes while covering edits, removals and workspace isolation.
 SDK-4 is implementation-complete. Typed registration, lazy discovery, collision checks, middleware ordering, input/output validation, output bounds, approval gating, sandbox delegation, inherited restrictions and MCP cancellation are covered in the installed consumer and a real MCP transport test. Public consumer documentation remains deferred to the final documentation/website pass.
 SDK-5 is implementation-complete. Turn, time, token, cost, attempt and tool-call limits share one ledger across agent iterations, compaction summaries, retries, structured-output repairs and subagents. Deadline cancellation, atomic tool reservations, capability-aware selection, strict explicit overrides, guarded fallback routing and no-duplicate partial-response handling are tested. Public consumer documentation is deferred to the final documentation/website pass.
-- **SDK-6** - Provide checkpointed workflows, branching, parallelism, retries, background jobs, human suspension and resume. Demonstrate restart recovery with durable state and explicit idempotency rules.
+SDK-6 is implementation-complete. `WorkflowEngine` provides persisted task checkpoints, branching, parallel branches, opt-in safe/keyed retries, background handles, cancellation, human suspension and resume, atomic file storage and restart recovery. Interrupted non-idempotent work pauses for explicit review instead of replaying silently. Public consumer documentation is deferred to the final documentation/website pass.
 - **SDK-7** - Support cron, time zones, event triggers and persistent workers with cancellation, overlap controls and missed-run policies. Verify duplicate delivery, downtime recovery and unattended permissions.
 - **SDK-8** - Publish redacted tracing, replay, cost attribution, evaluation datasets, regression checks, example applications and migration guides. Reproduce a failing run and compare two versions from a clean external project.
 
