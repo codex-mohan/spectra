@@ -20,6 +20,8 @@ export interface UsageCostEntry {
 	sessionId?: string;
 	inputTokens: number;
 	outputTokens: number;
+	generationMs?: number;
+	firstTokenMs?: number;
 	/** Prompt tokens served from the provider cache. */
 	cacheReadTokens?: number;
 	/** Prompt tokens written into the provider cache. */

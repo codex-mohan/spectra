@@ -1469,6 +1469,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 			)}
 			{dialogStep?.type === 'switch-model' && (
 				<ModelSwitcher
+					modelId={selectedModel ?? undefined}
 					providerId={provider || ''}
 					termWidth={termWidth}
 					termHeight={termHeight}

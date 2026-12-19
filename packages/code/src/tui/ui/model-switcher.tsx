@@ -1,6 +1,13 @@
-import { useState, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { getGlobalStateDir } from '../../utils/paths.js';
+import { readUsageEntries } from '../../services/usage-store.js';
+import { getCenteredWindow } from '../utils/selection-window.js';
+import { truncateMenuText } from '../utils/menu-text.js';
+import { modelStats, price, shortLimit } from '../utils/model-stats.js';
+import { useState, useEffect, useMemo } from 'react';
 import { c } from '../theme.js';
-import { listProviders } from '@mohanscodex/spectra-ai';
+import { listProviders, getModelPricing, type ModelInfo } from '@mohanscodex/spectra-ai';
 import { loadConfig } from '../../services/config.js';
 import { readAll } from '../../services/auth-store.js';
 import { isCredentialConnected } from '../../services/provider-connection.js';
@@ -8,6 +15,7 @@ import { getProviderDisplayName, resolveMetaKey } from '../utils/provider-meta.j
 import { resolveModelsForProvider } from '../../services/model-service.js';
 
 export interface ModelSwitcherProps {
+	modelId?: string;
 	providerId: string;
 	termWidth: number;
 	termHeight: number;
@@ -16,7 +24,7 @@ export interface ModelSwitcherProps {
 	registerHandler: (fn: ((key: unknown) => void) | null) => void;
 }
 
-export interface ModelEntry {
+export interface ModelEntry extends ModelInfo {
 	id: string;
 	name: string;
 	provider: string;
@@ -27,19 +35,6 @@ interface DialogKey {
 	name: string;
 	ctrl?: boolean;
 	meta?: boolean;
-}
-
-interface ScrollChild {
-	id?: string;
-	y: number;
-}
-
-interface ScrollBoxHandle {
-	y?: number;
-	height?: number;
-	scrollChildIntoView?: (id: string) => void;
-	scrollBy?: (offset: number) => void;
-	getChildren?: () => ScrollChild[];
 }
 
 function asDialogKey(value: unknown): DialogKey | null {
@@ -75,221 +70,178 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 	const { providerId, termWidth, termHeight, onModelSelected, onClose, registerHandler } = props;
 	const [allModels, setAllModels] = useState<ModelEntry[]>([]);
 	const [filter, setFilter] = useState('');
-	const [sel, setSel] = useState(0);
-	const scrollRef = useRef<ScrollBoxHandle | null>(null);
+	const [active, setActive] = useState(providerId);
+	const [left, setLeft] = useState(false);
+	const [details, setDetails] = useState(false);
+	const [loading, setLoading] = useState(true);
+	const [positions, setPositions] = useState<Record<string, string>>({ [providerId]: props.modelId ?? '' });
+	const favoritePath = join(getGlobalStateDir(), 'favorite-models.json');
+	const [favorites, setFavorites] = useState<Set<string>>(() => {
+		try { return new Set<string>(JSON.parse(readFileSync(favoritePath, 'utf8'))); }
+		catch { return new Set(); }
+	});
+	const usage = useMemo(() => readUsageEntries(), []);
+	const recent = useMemo(() => new Map(usage.map(call => [call.provider + '/' + call.model, call.recordedAt])), [usage]);
 
 	useEffect(() => {
-		const cfg = loadConfig();
-		const customProviders = cfg.providers || {};
-		const builtinIds = listProviders();
+		let closed = false;
+		const custom = loadConfig().providers ?? {};
+		const credentials = readAll();
+		const builtins = listProviders().filter(id => id === providerId || isCredentialConnected(credentials[resolveMetaKey(id)], custom[id]));
 		const collected: ModelEntry[] = [];
-
-		const connectedBuiltins = builtinIds.filter((id) => isProviderConnected(resolveMetaKey(id), customProviders) || id === providerId);
-		const connectedCustoms = Object.entries(customProviders).filter(([id]) => isProviderConnected(id, customProviders));
-
-		const promises = connectedBuiltins.map((id) =>
-			resolveModelsForProvider(resolveMetaKey(id)).then((models) => {
-				const displayName = getProviderDisplayName(id, customProviders);
-				for (const m of models) {
-					collected.push({ id: m.id, name: m.name, provider: id, providerName: displayName });
-				}
-			}).catch(() => {}),
-		);
-
-		for (const [id, pcfg] of connectedCustoms) {
-			if (pcfg.models) {
-				for (const [modelId, meta] of Object.entries(pcfg.models)) {
-					collected.push({ id: modelId, name: meta.name || modelId, provider: id, providerName: pcfg.name || id });
-				}
+		for (const [id, config] of Object.entries(custom)) {
+			if (id !== providerId && !isCredentialConnected(credentials[id], config)) continue;
+			for (const [modelId, model] of Object.entries(config.models ?? {})) {
+				collected.push({ id: modelId, name: model.name || modelId, provider: id, providerName: config.name || id,
+					contextWindow: model.contextWindow, maxTokens: model.maxOutput, cost: getModelPricing(id, modelId) ?? undefined });
 			}
 		}
-
-		Promise.all(promises).then(() => {
-			const sorted = dedupeModels(collected).sort((a, b) => {
-				const nameCmp = a.providerName.localeCompare(b.providerName);
-				if (nameCmp !== 0) return nameCmp;
-				return a.name.localeCompare(b.name);
-			});
-			setAllModels(sorted);
-			const currentIdx = sorted.findIndex((m) => m.provider === providerId);
-			setSel(currentIdx >= 0 ? currentIdx : 0);
-		});
+		const publish = () => {
+			if (!closed) setAllModels(dedupeModels(collected).sort((a, b) => a.providerName.localeCompare(b.providerName) || a.name.localeCompare(b.name)));
+		};
+		publish();
+		void Promise.allSettled(builtins.map(async id => {
+			const models = await resolveModelsForProvider(resolveMetaKey(id));
+			if (closed) return;
+			for (const model of models) collected.push({ ...model, provider: id, providerName: getProviderDisplayName(id, custom),
+				cost: model.cost ?? getModelPricing(id, model.id) ?? undefined });
+			publish();
+		})).then(() => { if (!closed) setLoading(false); });
+		return () => { closed = true; };
 	}, [providerId]);
 
-	const filtered = useMemo(() => {
-		const q = filter.toLowerCase();
-		if (!q) return allModels;
-		return allModels.filter(
-			(m) =>
-				m.name.toLowerCase().includes(q) ||
-				m.id.toLowerCase().includes(q) ||
-				m.provider.toLowerCase().includes(q) ||
-				m.providerName.toLowerCase().includes(q),
-		);
-	}, [filter, allModels]);
-
+	const groups = useMemo(() => {
+		const result = new Map<string, ModelEntry[]>();
+		const query = filter.trim().toLowerCase();
+		for (const model of allModels) {
+			if (![model.name, model.id, model.provider, model.providerName].some(value => value.toLowerCase().includes(query))) continue;
+			const group = result.get(model.provider) ?? [];
+			group.push(model);
+			result.set(model.provider, group);
+		}
+		return [...result.values()];
+	}, [allModels, filter]);
+	const providerIndex = Math.max(0, groups.findIndex(group => group[0].provider === active));
+	const group = groups[providerIndex];
+	const keyOf = (model: ModelEntry) => model.provider + '/' + model.id;
+	const models = useMemo(() => [...(group ?? [])].sort((a, b) =>
+		Number(favorites.has(keyOf(b))) - Number(favorites.has(keyOf(a))) ||
+		(recent.get(keyOf(b)) ?? 0) - (recent.get(keyOf(a)) ?? 0)), [group, favorites, recent]);
+	const selected = Math.max(0, models.findIndex(model => model.id === positions[model.provider]));
+	const current = models[selected];
+	const select = (model: ModelEntry) => {
+		setActive(model.provider);
+		setPositions(prev => ({ ...prev, [model.provider]: model.id }));
+		setLeft(false);
+	};
+	const [saveError, setSaveError] = useState(false);
+	const move = (providerPane: boolean, delta: number) => {
+		if (!current) return;
+		if (providerPane) {
+			setActive(groups[(providerIndex + delta + groups.length) % groups.length][0].provider);
+			setLeft(true);
+		} else select(models[(selected + delta + models.length) % models.length]);
+	};
 	useEffect(() => {
-		registerHandler((rawKey) => {
-			const key = asDialogKey(rawKey);
-			if (!key || key.ctrl || key.meta) return;
+		registerHandler(raw => {
+			const key = asDialogKey(raw);
+			if (!key || key.meta || key.ctrl) return;
 			if (key.name === 'escape') {
-				if (filter) {
-					setFilter('');
-					setSel(0);
-					return;
-				}
-				onClose();
+				if (filter) setFilter('');
+				else onClose();
 				return;
+			}
+			if (key.name === 'left' || key.name === 'right' || key.name === 'tab') {
+				(raw as { preventDefault?: () => void }).preventDefault?.();
+				setLeft(key.name === 'tab' ? !left : key.name === 'left');
+				return;
+			}
+			if (!current) return;
+			if (key.name === 'f2') setDetails(v => !v);
+			if (key.name === 'f3') {
+				const next = new Set(favorites);
+				const id = keyOf(current);
+				if (next.has(id)) next.delete(id);
+				else next.add(id);
+				select(current);
+				setFavorites(next);
+				try {
+					mkdirSync(getGlobalStateDir(), { recursive: true });
+					writeFileSync(favoritePath, JSON.stringify([...next]));
+					setSaveError(false);
+				} catch { setSaveError(true); }
 			}
 			if (key.name === 'return' || key.name === 'enter') {
-				if (filtered.length > 0 && filtered[sel]) {
-					onModelSelected(filtered[sel].id, filtered[sel].provider);
-					onClose();
-				}
-				return;
+				if (left) setLeft(false);
+				else { onModelSelected(current.id, current.provider); onClose(); }
 			}
-			if (key.name === 'up') {
-				setSel((previous) => (previous > 0 ? previous - 1 : Math.max(0, filtered.length - 1)));
-				return;
-			}
-			if (key.name === 'down') {
-				setSel((previous) => (previous < filtered.length - 1 ? previous + 1 : 0));
+			if (key.name === 'up' || key.name === 'down') {
+				move(left, key.name === 'up' ? -1 : 1);
 			}
 		});
 		return () => registerHandler(null);
-	}, [filter, filtered, sel, onModelSelected, onClose, registerHandler]);
+	});
 
-	useEffect(() => {
-		const el = scrollRef.current;
-		if (el && typeof el.scrollChildIntoView === 'function' && filtered[sel]) {
-			el.scrollChildIntoView(`${filtered[sel].provider}-${filtered[sel].id}`);
-		}
-	}, [sel, filtered]);
-
-	const mw = Math.min(66, termWidth - 4);
-	const ml = Math.max(0, Math.floor((termWidth - mw) / 2));
-	const mh = Math.min(termHeight - 4, Math.max(12, filtered.length + 7));
-	const mt = Math.max(1, Math.floor((termHeight - mh) / 2));
-	const listH = Math.max(3, mh - 6);
-
-	const rows = useMemo(() => {
-		const r: ReactNode[] = [];
-		let prevProvider = '';
-		for (let i = 0; i < filtered.length; i++) {
-			const m = filtered[i];
-			if (m.providerName !== prevProvider) {
-				if (prevProvider) r.push(<box key={`gap-${m.providerName}`} height={1} backgroundColor={c.bgCard} />);
-				prevProvider = m.providerName;
-				r.push(
-					<box key={`cat-${m.providerName}-${i}`} height={1} paddingLeft={2} backgroundColor={c.bgCard}>
-						<text fg={c.warn} attributes={1}>
-							{m.providerName}
-						</text>
-					</box>,
-				);
-			}
-			const isSelected = i === sel;
-			r.push(
-				<box
-					key={`${m.provider}-${m.id}`}
-					id={`${m.provider}-${m.id}`}
-					height={1}
-					paddingX={1}
-					backgroundColor={isSelected ? c.bgSelect : c.bgCard}
-					flexDirection="row"
-					alignItems="center"
-					gap={1}
-					onMouseDown={() => setSel(i)}
-				>
-					<box width={1} flexShrink={0} backgroundColor={isSelected ? c.accent : undefined} />
-					<text fg={isSelected ? c.accent : c.dim}>{isSelected ? '▸' : ' '}</text>
-					<text fg={isSelected ? c.text : c.subtext} overflow="hidden" wrapMode="none" flexGrow={1}>
-						{m.name}
-					</text>
-					<text fg={c.dim} flexShrink={0}>
-						{m.id}
-					</text>
-				</box>,
-			);
-		}
-		return r;
-	}, [filtered, sel]);
-
+	const width = Math.max(1, Math.min(98, termWidth - 4));
+	const height = Math.max(1, Math.min(23, termHeight - 2, Math.max(11, groups.length + 6, models.length + 6)));
+	const narrow = width < 64;
+	const statsRows = height >= 10 ? 2 : 0;
+	const rows = Math.max(1, height - 4 - statsRows);
+	const providers = getCenteredWindow(groups.length, providerIndex, rows);
+	const window = getCenteredWindow(models.length, selected, rows);
+	const showProviders = !narrow || left;
+	const showModels = !narrow || !left;
+	const providerWidth = narrow ? width - 2 : Math.min(24, Math.floor(width * 0.28));
+	const modelWidth = Math.max(1, width - 2 - (narrow ? 0 : providerWidth + 1));
+	const prices = modelWidth >= 49;
+	const stats = useMemo(() => current ? modelStats(current,
+		usage.filter(call => call.provider === current.provider && call.model === current.id), details) : [], [current, details, usage]);
 	return (
 		<box position="absolute" left={0} right={0} top={0} bottom={0} backgroundColor={c.bgOverlay}>
-			<box
-				position="absolute"
-				left={ml}
-				top={mt}
-				width={mw}
-				height={mh}
-				backgroundColor={c.bgCard}
-				flexDirection="column"
-				overflow="hidden"
-			>
-				<box
-					paddingX={2}
-					paddingTop={1}
-					flexDirection="row"
-					justifyContent="space-between"
-					alignItems="center"
-					height={2}
-					flexShrink={0}
-				>
-					<box flexDirection="row" gap={1} flexGrow={1} height={1}>
-						<text fg={c.accent}>{'>'}</text>
-						<box flexGrow={1} height={1}>
-							<input
-								key="model-search"
-								placeholder="Search models..."
-								value={filter}
-								focused={true}
-								textColor={c.text}
-								placeholderColor={c.dim}
-								cursorColor={c.accent}
-								cursorStyle={{ style: 'line', blinking: true }}
-								selectionBg={c.bgSelect}
-								selectionFg={c.text}
-								keyBindings={[{ name: 'a', ctrl: true, action: 'select-all' }]}
-								onInput={(next: string) => {
-									setFilter(next);
-									setSel(0);
-								}}
-							/>
+			<box position="absolute" left={Math.floor((termWidth - width) / 2)} top={Math.floor((termHeight - height) / 2)}
+				width={width} height={height} paddingX={1} backgroundColor={c.bgCard} flexDirection="column" overflow="hidden">
+				<box height={1} flexDirection="row">
+					<text fg={c.accent}>› </text>
+					<input placeholder="Search providers and models…" value={filter} focused textColor={c.text}
+						placeholderColor={c.dim} cursorColor={c.accent} flexGrow={1}
+						keyBindings={[{ name: 'a', ctrl: true, action: 'select-all' }]} onInput={setFilter} />
+				</box>
+				<box height={rows + 1} flexDirection="row" gap={1}>
+					{showProviders && <box width={providerWidth} overflow="hidden" onMouseScroll={event => move(true, event.scroll?.direction === 'up' ? -1 : 1)}>
+						<text fg={left ? c.accent : c.dim} height={1}>Providers</text>
+						{groups.slice(providers.start, providers.end).map((list, i) => {
+							const model = list[0];
+							const chosen = i + providers.start === providerIndex;
+							return <box key={model.provider} height={1} flexDirection="row" justifyContent="space-between"
+								backgroundColor={chosen ? c.bgSelect : undefined}
+								onMouseDown={() => { setActive(model.provider); setLeft(!narrow); }}>
+								<text fg={chosen ? c.accent : c.text}>{chosen ? '▸ ' : '  '}{truncateMenuText(model.providerName, providerWidth - 7)}</text>
+								<text fg={c.dim}>{list.length}</text>
+							</box>;
+						})}
+					</box>}
+					{showModels && <box width={modelWidth} overflow="hidden" onMouseScroll={event => move(false, event.scroll?.direction === 'up' ? -1 : 1)}>
+						<box flexDirection="row" height={1} justifyContent="space-between">
+							<text fg={!left ? c.accent : c.dim}>{truncateMenuText(narrow ? current?.providerName ?? 'Models' : 'Models', modelWidth - (prices ? 26 : 10))}</text>
+							<text fg={c.dim}>{prices ? 'Context     In / Out $/1M' : 'Context'}</text>
 						</box>
-					</box>
-					<box flexDirection="row" height={1}>
-						<text fg={c.dim}>esc</text>
-					</box>
+						{!current && <text fg={c.dim}>{loading ? 'Loading models…' : filter ? 'No matches' : 'Connect a provider first'}</text>}
+						{models.slice(window.start, window.end).map((model, i) => {
+							const chosen = i + window.start === selected;
+							const key = keyOf(model);
+							const badge = favorites.has(key) ? '★' : model.id === props.modelId && model.provider === providerId ? '✓' : recent.has(key) ? '·' : ' ';
+							return <box key={key} height={1} flexDirection="row" justifyContent="space-between"
+								backgroundColor={chosen ? c.bgSelect : undefined} onMouseDown={() => select(model)}>
+								<text fg={chosen && !left ? c.accent : c.text}>{chosen ? '▸' : ' '}{badge} {truncateMenuText(model.name, modelWidth - (prices ? 29 : 12))}</text>
+								<text fg={c.subtext}>{shortLimit(model.contextWindow).padStart(7)}
+									{prices ? (price(model.cost?.input) + ' / ' + price(model.cost?.output)).padStart(18) : ''}</text>
+							</box>;
+						})}
+					</box>}
 				</box>
-				<box height={1} paddingX={2} flexShrink={0}>
-					<text fg={c.border}>{'─'.repeat(Math.max(0, mw - 4))}</text>
-				</box>
-				<scrollbox
-					ref={(r: ScrollBoxHandle | null) => {
-						scrollRef.current = r;
-					}}
-					paddingX={1}
-					maxHeight={listH}
-					scrollY={true}
-					scrollbarOptions={{ visible: false }}
-				>
-					<box flexDirection="column">
-						{rows.length === 0 ? (
-							<box height={1} paddingX={1} backgroundColor={c.bgCard}>
-								<text fg={c.dim}>No models. Connect a provider first.</text>
-							</box>
-						) : (
-							rows
-						)}
-					</box>
-				</scrollbox>
-				<box height={2} paddingX={2} paddingTop={1} flexDirection="row" justifyContent="center" flexShrink={0}>
-					<text fg={c.dim}>
-						{'\u2191\u2193'} navigate · {'\u23CE'} select · esc close
-					</text>
-				</box>
-				<box height={1} flexShrink={0} />
+				<text height={1} fg={c.border}>{'─'.repeat(Math.max(0, width - 2))}</text>
+				{statsRows > 0 && <box height={2}>{stats.map(line => <text key={line} height={1} fg={c.subtext}>{truncateMenuText(line, width - 2)}</text>)}</box>}
+				<text height={1} fg={c.dim}>{truncateMenuText(saveError ? 'Favorite saved in memory only' : narrow ? '← → pane  F2 stats  F3 ★  ↵ select  esc' : '← → pane   ↑ ↓ move   F2 stats   F3 favorite   ↵ select   esc close', width - 2)}</text>
 			</box>
 		</box>
 	);

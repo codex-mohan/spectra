@@ -14,7 +14,7 @@
 import type { Credential } from './auth-store.js';
 import { read as readCredential } from './auth-store.js';
 import { resolveModelCatalog, type ResolveModelCatalogOptions } from './model-catalog.js';
-import type { DiscoveryContext } from '@mohanscodex/spectra-ai';
+import type { DiscoveryContext, ModelInfo } from '@mohanscodex/spectra-ai';
 import { getModels } from '@mohanscodex/spectra-ai';
 import { APP_USER_AGENT } from './app-version.js';
 
@@ -96,7 +96,7 @@ export interface ResolveModelsForProviderOptions {
 export async function resolveModelsForProvider(
 	providerId: string,
 	options?: ResolveModelsForProviderOptions,
-): Promise<{ id: string; name: string }[]> {
+): Promise<ModelInfo[]> {
 	const credential = readCredential(providerId);
 	const context = buildDiscoveryContext(providerId, credential);
 
@@ -111,9 +111,9 @@ export async function resolveModelsForProvider(
 			authoritative: providerId === 'openai-codex',
 			...options,
 		});
-		return result.models.map((model) => ({ id: model.id, name: model.name }));
+		return result.models;
 	} catch {
-		return (await getModels(providerId)).map((model) => ({ id: model.id, name: model.name }));
+		return await getModels(providerId);
 	}
 }
 

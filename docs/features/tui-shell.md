@@ -166,3 +166,7 @@ Turn footers sum uncached input (↑), generated output (↓), cache reads (⟳)
 ## Fold large text pastes and bound tool previews
 
 Pastes over 10 lines or 1,000 characters use virtual editor marks. Click Expand last paste to edit the original. History and drafts retain expanded text and fold long entries on restore. The textarea scrolls after 30% of terminal height. Shell cards show up to two command rows and the last ten output lines. Click to expand or collapse. Generic tool output also clips wide lines. Only display text is shortened. See `overflow.test.ts`.
+
+## Browse connected providers and models side by side
+
+The model switcher filters both panes and remembers selection by provider. F2 swaps detail views within two rows. F3 toggles a favorite. See the model service contract for pricing and local metrics.

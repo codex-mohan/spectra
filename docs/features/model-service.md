@@ -110,3 +110,7 @@ The catalog opens the Node SQLite adapter through `createRequire`. Bun keeps its
 - [config.md](config.md) — `model`/`provider` defaults.
 - [providers.md](providers.md) — SDK-level provider registry.
 - [context-compaction.md](context-compaction.md) — consumes context-window lookups and usage accounting.
+
+## Model picker
+
+The picker retains discovery metadata and provider rate cards. Connected providers and their filtered counts appear beside the model list. Left/right switches panes, up/down moves, Enter selects. Narrow terminals show one pane at a time. F2 switches between model metadata and observed usage in the same two rows. Timing samples start with assistant message creation and end at completion. Earlier records without timings are excluded from averages. F3 saves favorites in the global state directory. Favorites precede recently used models. Missing limits, capabilities and prices display as dashes. See `model-stats.test.ts`.

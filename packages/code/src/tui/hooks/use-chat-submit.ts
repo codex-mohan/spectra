@@ -439,6 +439,8 @@ Return ONLY the title text, nothing else.`;
 			sessionState.set(runSessionId, { meter });
 			let lastAssistantId: string | null = null;
 			let interrupted = false;
+			let requestStarted = start;
+			let firstTokenMs: number | undefined;
 			currentTurnStartRef.current = start;
 
 			try {
@@ -534,6 +536,8 @@ Return ONLY the title text, nothing else.`;
 						}
 					}
 					if (ev.type === 'message_start' && ev.message.role === 'assistant') {
+						requestStarted = performance.now();
+						firstTokenMs = undefined;
 						partialToolJson.current.clear();
 						const newId = genId();
 						currentAssistantId = lastAssistantId = newId;
@@ -558,6 +562,7 @@ Return ONLY the title text, nothing else.`;
 							.join('\n');
 						queuePatch(runSessionId, currentAssistantId, { content: textContent, blocks });
 						const assistantEvent = ev.assistantMessageEvent;
+						if ('delta' in assistantEvent && assistantEvent.delta) firstTokenMs ??= performance.now() - requestStarted;
 						if (
 							assistantEvent.type === 'toolcall_start'
 							|| assistantEvent.type === 'toolcall_delta'
@@ -588,6 +593,7 @@ Return ONLY the title text, nothing else.`;
 					}
 					if (ev.type === 'message_end' && ev.message.role === 'assistant' && currentAssistantId) {
 						const m = ev.message as AssistantMessage;
+						const generationMs = performance.now() - requestStarted;
 						const turnTokens = requestUsage(m.usage, m.provider);
 						interrupted = m.stopReason === 'aborted';
 						const contextUsage = recordContextUsage(runSessionId, m);
@@ -655,6 +661,7 @@ Return ONLY the title text, nothing else.`;
 							provider: persistedTurn.provider,
 							model: persistedTurn.model,
 							sessionId: runSessionId,
+							generationMs, firstTokenMs,
 							inputTokens: turnTokens.input,
 							outputTokens: m.usage.output,
 							cacheReadTokens: m.usage.cacheRead,
