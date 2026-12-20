@@ -3,7 +3,7 @@ import { useKeyboard } from '@opentui/react';
 import { useStableTerminalDimensions } from './hooks/use-stable-terminal-dimensions.js';
 import type { CliRenderer } from '@opentui/core';
 import { cacheHitLabel } from './utils/turn-usage.js';
-import { c, SPINNER } from './theme.js';
+import { c } from './theme.js';
 import { ChatArea } from './components/chat-area.js';
 import { ActivityFooter } from './components/activity-footer.js';
 import { PendingQueue } from './components/pending-queue.js';
@@ -121,7 +121,6 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		return cp;
 	});
 	const [route, setRoute] = useState<'home' | 'chat'>('home');
-	const [spinnerFrame, setSpinnerFrame] = useState(0);
 	const [showCmd, setShowCmd] = useState(false);
 	const [cmdFilter, setCmdFilter] = useState('');
 	const [cmdSelected, setCmdSelected] = useState(0);
@@ -171,8 +170,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 	const tokenUsage = sessionState.activeState.tokenUsage;
 	const meter = sessionState.activeState.meter;
 	const isLoading = meter?.active ?? false;
-	const live = meter?.snapshot();
-	const elapsedMs = live?.elapsedMs ?? sessionState.activeState.elapsedMs;
+	const elapsedMs = meter?.elapsedMs ?? sessionState.activeState.elapsedMs;
 	const lastTurn = useMemo(() => messages.slice().reverse().find(m => m.role === 'assistant')?.turnTotals, [messages]);
 	const tokPerSec = sessionState.activeState.tokPerSec;
 	const selectedAgent = sessionState.activeState.selectedAgent;
@@ -470,16 +468,6 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 			});
 		return () => { stale = true; };
 	}, [runtimeRevision]);
-
-	useEffect(() => {
-		if (!isLoading) return;
-		const id = setInterval(() => setSpinnerFrame((f) => (f + 1) % SPINNER.length), 80);
-		renderer.requestLive();
-		return () => {
-			clearInterval(id);
-			renderer.dropLive();
-		};
-	}, [isLoading, renderer]);
 
 	useEffect(() => {
 		const handler = (selection: { getSelectedText: () => string }) => {
@@ -1088,7 +1076,7 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 							<ActivityFooter width={Math.max(0, Math.min(32, termWidth - 8))}
 								isLoading={isLoading} status={status} permissionPending={!!permissionRequest}
 								questionPending={!!askRequest}
-								runningTools={0} spinner={SPINNER[spinnerFrame]} metrics="" />
+								metrics={{}} />
 						)}
 						<box height={1} />
 						<box flexDirection="row" justifyContent="flex-end" width={Math.min(68, termWidth - 8)}>
@@ -1192,9 +1180,8 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 								thinkingEffort={thinkingEffort}
 								initialValue={revertDraftRef.current || ''}
 								elapsedMs={elapsedMs}
-								tokenUsage={live ?? lastTurn ?? { input: 0, output: 0 }}
-								speed={isLoading ? live?.speed : undefined}
-								estimated={live?.estimated}
+								tokenUsage={lastTurn ?? { input: 0, output: 0 }}
+								meter={meter}
 								width={termWidth - 4}
 								focused={!dialogStep && !askRequest && !showCmd && !msgControls && !permissionRequest}
 								onTextChange={handlePromptTextChange}
@@ -1212,16 +1199,16 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 							pendingSteering={pendingSteering.length}
 							permissionPending={!!permissionRequest}
 							questionPending={!!askRequest}
-							runningTools={meter?.runningTools ?? 0}
-							usingTool={meter?.usingTool}
-							activity={meter?.active ? meter.activity : undefined}
-							spinner={SPINNER[spinnerFrame]}
+							meter={meter}
 							metrics={(() => {
 								const used = contextBreakdown?.usedTokens ?? tokenUsage.input;
 								const hit = cacheHitLabel(meter?.total ?? lastTurn);
-								if (used <= 0) return hit;
+								if (used <= 0) return { hit };
 								const window = contextBreakdown?.contextWindow || lookupContextWindow(selectedModel || '', provider);
-								return [fmtCtx(used), window ? `(${Math.round(used / window * 100)}%)` : '', costDisplay, activeJobs > 0 ? `⚙${activeJobs}` : '', hit].filter(Boolean).join(' ');
+								return {
+									context: fmtCtx(used), percent: window ? Math.round(used / window * 100) : undefined,
+									cost: costDisplay, jobs: activeJobs > 0 ? `⚙${activeJobs}` : '', hit,
+								};
 							})()}
 						/>
 					</box>

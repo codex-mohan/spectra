@@ -8,6 +8,8 @@
 
 export const c = {
 	text: '#D5D8E0',
+	inputTokens: '#6ABFA0',
+	outputTokens: '#D0A880',
 	subtext: '#9CA3B0',
 	dim: '#5A6070',
 	accent: '#6EC8D0',

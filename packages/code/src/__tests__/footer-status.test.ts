@@ -2,6 +2,33 @@ import { TurnMeter } from '../services/turn-meter.js';
 import type { AgentEvent } from '@mohanscodex/spectra-agent';
 import { describe, expect, it } from 'vitest';
 import { layoutFooter, resolveFooterStatus, truncateFooterLabel } from '../tui/footer-status.js';
+import { activityCue, activityFrame } from '../tui/utils/activity-cues.js';
+
+describe('animated footer', () => {
+	it('rotates long-running cues without changing the activity icon', () => {
+		expect(activityCue('Thinking', 7999)).toMatchObject({ icon: 'thinking', label: 'Thinking…' });
+		expect(activityCue('Thinking', 8000)).toMatchObject({ icon: 'thinking', label: 'Considering…' });
+		expect(activityCue('Composing', 16000).label).toBe('Refining…');
+		expect(activityCue('Connecting', 32000).label).toBe('Awaiting response…');
+		expect(activityCue('Delegating', 8000)).toMatchObject({ icon: 'agents', label: 'Running agents…' });
+	});
+
+	it('keeps tool actions accurate and the shimmer within the label', () => {
+		for (const [activity, icon] of [['Executing command', 'wrench'], ['Reading', 'reading'], ['Searching', 'searching']]) {
+			const cue = activityCue(activity, 0);
+			expect(cue.icon).toBe(icon);
+			expect(activityCue(activity, 8000)).toEqual(cue);
+			expect(cue.label.length).toBeLessThanOrEqual(18);
+			const colors = new Set();
+			for (let time = 0; time < 2400; time += 100) {
+				const frame = activityFrame(cue.label, cue.color, time);
+				expect(frame.before + frame.highlight + frame.after).toBe(cue.label);
+				colors.add(frame.iconColor);
+			}
+			expect(colors.size).toBeGreaterThan(1);
+		}
+	});
+});
 
 const idle = { isLoading: false, status: 'Ready', permissionPending: false, questionPending: false, runningTools: 0 };
 

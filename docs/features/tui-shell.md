@@ -177,7 +177,9 @@ The model switcher uses the shared modal frame with a terminal-dependent size ca
 
 ## Keep the footer active through streaming and tool calls
 
-The current session’s turn meter drives the prompt, footer, spinner and interrupt hint. A superseded stream cannot clear its replacement. Connecting, thinking, composing and tools pair a fixed link, lightbulb, pencil or wrench with one braille sequence. Unicode mode uses monochrome symbols. Permission and question prompts take precedence. See `footer-status.test.ts` and `tui-input-lifecycle.test.ts`.
+The current session’s turn meter drives the prompt, footer and interrupt hint. A superseded stream cannot clear its replacement. The footer pulses a fixed activity glyph and highlights a moving section of its label. Thinking and composing cues rotate every eight seconds within the same phase. These cues are presentation text. The underlying activity comes from stream and tool events. Reading, searching and delegating have dedicated icons. Other tools use a wrench. Unicode mode uses monochrome symbols. Permission and question prompts take precedence. See `footer-status.test.ts` and `tui-input-lifecycle.test.ts`.
+
+Active indicators share a 100 ms clock in `hooks/use-activity-clock.ts`. Only the footer, prompt counters, live jobs and tool spinners subscribe. The clock stops with its last subscriber. Busy labels reserve a fixed width so context, cost and cache stay aligned. Narrow terminals drop trailing metrics first. Context turns amber at 90% usage. Inline tools highlight filenames, ranges and patterns. Job rows distinguish agent, activity and duration. The prompt, job rows and completed turns share input and output colors. Cache counts and the footer hit rate use purple.
 
 ## Interrupt pending turns immediately and stream tool progress during execution
 

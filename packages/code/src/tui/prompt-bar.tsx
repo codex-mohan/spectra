@@ -1,4 +1,6 @@
 import { expandPastes, pasteLabel } from './utils/overflow.js';
+import type { TurnMeter } from '../services/turn-meter.js';
+import { useActivityClock } from './hooks/use-activity-clock.js';
 import type { TurnUsage } from './utils/turn-usage.js';
 import { memo, useRef, useEffect, useState, useCallback } from 'react';
 import { SyntaxStyle } from '@opentui/core';
@@ -51,8 +53,7 @@ export interface PromptBarProps {
 	termHeight?: number;
 	elapsedMs?: number | null;
 	tokenUsage?: TurnUsage;
-	speed?: number;
-	estimated?: boolean;
+	meter?: TurnMeter;
 	focused?: boolean;
 	/** Left strip color for the active agent. */
 	accentColor?: string;
@@ -156,6 +157,22 @@ function stripAttachmentText(text: string, textarea: TextareaLike | null, preser
 	}
 	if (preserveWhitespace) return result;
 	return result.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/[ \t]{2,}/g, ' ');
+}
+
+function PromptStats({ meter, elapsedMs, tokenUsage, width }: Pick<PromptBarProps, 'meter' | 'elapsedMs' | 'tokenUsage' | 'width'>) {
+	useActivityClock(!!meter?.active);
+	const live = meter?.snapshot();
+	const usage = live ?? tokenUsage;
+	const elapsed = live?.elapsedMs ?? elapsedMs;
+	if (!usage) return null;
+	return (
+		<box flexDirection="row" gap={1} height={1} flexShrink={0}>
+			{elapsed != null && <text fg={c.subtext}>{(elapsed / 1000).toFixed(1)}s</text>}
+			<text fg={c.inputTokens}>{live?.estimated ? '~' : ''}↑{usage.input}</text>
+			<text fg={c.outputTokens}>↓{usage.output}</text>
+			{!!live?.speed && Number(width) >= 78 && <text fg={c.subtext}>{live.speed} t/s</text>}
+		</box>
+	);
 }
 
 export function renderPromptBar(props: PromptBarProps) {
@@ -448,14 +465,7 @@ export function renderPromptBar(props: PromptBarProps) {
 								<text fg={c.subtext}>{provider}</text>
 								{thinkingEffort && thinkingEffort !== 'none' && <text fg={c.warn}>{thinkingEffort}</text>}
 							</box>
-							{tokenUsage && (
-								<box flexDirection="row" gap={1} height={1} flexShrink={0}>
-									{elapsedMs != null && <text fg={c.dim}>{(elapsedMs / 1000).toFixed(1)}s</text>}
-									<text fg="#6ABFA0">{props.estimated ? '~' : ''}↑{tokenUsage.input}</text>
-									<text fg="#D0A880">↓{tokenUsage.output}</text>
-									{!!props.speed && Number(width) >= 78 && <text fg={c.dim}>{props.speed} t/s</text>}
-								</box>
-							)}
+							{(tokenUsage || props.meter) && <PromptStats meter={props.meter} elapsedMs={elapsedMs} tokenUsage={tokenUsage} width={width} />}
 						</box>
 					</box>
 				</box>

@@ -20,6 +20,11 @@ function findIntrinsic(node: ReactNode, type: string): ReactElement<unknown>[] {
 	);
 }
 
+function textContent(node: ReactNode): string {
+	if (!isValidElement(node)) return String(node ?? '');
+	return Children.toArray(elementProps(node).children as ReactNode).map(textContent).join('');
+}
+
 function elementProps(element: ReactElement<unknown>): Record<string, unknown> {
 	return isRecord(element.props) ? element.props : {};
 }
@@ -95,7 +100,7 @@ describe('live tool streaming', () => {
 		});
 		const rendered = typeof view.type === 'function' ? (view.type as (props: unknown) => ReactNode)(view.props) : view;
 		const text = findIntrinsic(rendered, 'text')
-			.map((node) => Children.toArray(elementProps(node).children).join(''))
+			.map(textContent)
 			.join(' ');
 		expect(text).toContain('Job status');
 		expect(text).toContain('Bash port control');
@@ -167,7 +172,7 @@ describe('live tool streaming', () => {
 			},
 		});
 		const intermediateText = findIntrinsic(intermediate, 'text')
-			.map((node) => Children.toArray(elementProps(node).children).join(''))
+			.map(textContent)
 			.join(' ');
 		expect(intermediateText).not.toContain('↑900');
 
@@ -179,14 +184,15 @@ describe('live tool streaming', () => {
 				streaming: false,
 				turnStatus: 'completed',
 				turnTokens: { input: 900, output: 90 },
-				turnTotals: { input: 2400, output: 210 },
+				turnTotals: { input: 2400, output: 210, cacheRead: 600 },
 				turnDurationMs: 12_000,
 			},
 		});
 		const finalText = findIntrinsic(final, 'text')
-			.map((node) => Children.toArray(elementProps(node).children).join(''))
+			.map(textContent)
 			.join(' ');
-		expect(finalText).toContain('↑2400 ↓210');
+		expect(finalText).toContain('↑2400 ↓210 ⟳600');
+		expect(finalText).toContain('12.0s');
 		expect(finalText).not.toContain('↑900');
 	});
 

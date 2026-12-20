@@ -1,8 +1,9 @@
 import { commandPreview, outputPreview } from '../utils/overflow.js';
 import { jobMeters } from '../../services/turn-meter.js';
 import { jobRegistry } from '../../services/job-registry.js';
-import { formatUsage } from '../utils/turn-usage.js';
-import { memo, useEffect, useState } from 'react';
+import { useActivityClock } from '../hooks/use-activity-clock.js';
+import { cacheLabel, type TurnUsage } from '../utils/turn-usage.js';
+import { memo, useState } from 'react';
 import { c, mdStyle, mdStyleMuted, SPINNER } from '../theme.js';
 import type { ChatMessage, ContentBlock, TodoPhase, TodoState, TodoStatus } from '../types.js';
 import type { PromptAttachment } from '../prompt-bar.js';
@@ -35,6 +36,7 @@ const SB = {
 function ToolTitleRow({ icon, toolName, toolColor, fileName }: {
 	icon: string; toolName: string; toolColor: string; fileName?: string;
 }) {
+	const split = fileName ? Math.max(fileName.lastIndexOf('/'), fileName.lastIndexOf('\\')) + 1 : 0;
 	const fileVisual = fileName ? getFileVisual({ filename: fileName, mime: 'application/octet-stream' }) : undefined;
 	const fileIcon = fileName ? getDisplayIcon({ filename: fileName, mime: 'application/octet-stream' }) : undefined;
 	return (
@@ -43,7 +45,7 @@ function ToolTitleRow({ icon, toolName, toolColor, fileName }: {
 			{fileName && fileVisual && fileIcon ? (
 				<>
 					<text fg={fileVisual.color} flexShrink={0}> {fileIcon}</text>
-					<text fg={fileVisual.color} wrapMode="none" truncate flexShrink={1}> {fileName}</text>
+					<text fg={fileVisual.color} wrapMode="none" truncate flexShrink={1}> <span fg={c.text}>{fileName.slice(0, split)}</span>{fileName.slice(split)}</text>
 				</>
 			) : null}
 		</box>
@@ -78,34 +80,36 @@ function DiffContent(props: { text: string; filePath?: string }) {
 }
 
 /** Braille spinner used in tool headers while a tool is still running. Reserves the right-edge status slot. */
+function usageSpans(usage: TurnUsage, estimated = false) {
+	const cache = cacheLabel(usage);
+	return <>
+		<span fg={c.inputTokens}>{estimated ? '~' : ''}↑{usage.input}</span>
+		<span fg={c.outputTokens}> ↓{usage.output}</span>
+		{cache && <span fg={c.purple}> {cache}</span>}
+	</>;
+}
+
 function JobProgress({ ids }: { ids: string[] }) {
-	const [, refresh] = useState(0);
 	const jobs = ids.flatMap(id => jobRegistry.get(id) ?? []);
 	const active = jobs.some(job => job.state === 'queued' || job.state === 'running');
-	useEffect(() => {
-		if (!active) return;
-		const timer = setInterval(() => refresh(n => n + 1), 100);
-		return () => clearInterval(timer);
-	}, [active]);
+	useActivityClock(active);
 	return <>{jobs.map(job => {
 		const meter = jobMeters.get(job);
 		const usage = meter?.snapshot();
 		const running = job.state === 'running';
 		return <box key={job.id} flexDirection="row" paddingLeft={2} height={1} gap={1}>
 			{running && <ToolSpinner color={c.accent} />}
-			<text fg={c.subtext} wrapMode="none" truncate flexShrink={1}>{job.description}</text>
-			<text fg={c.dim} flexShrink={0}>{running ? meter?.activity ?? 'Starting' : job.state}
-				{usage ? ' · ' + (usage.elapsedMs / 1000).toFixed(1) + 's · ' + (usage.estimated ? '~' : '') + formatUsage(usage) : ''}</text>
+			<text fg={c.text} wrapMode="none" truncate flexShrink={1}>{job.description}</text>
+			<text fg={c.subtext} flexShrink={0}>
+				<span fg={jobStateColor(job.state)}>{running ? meter?.activity ?? 'Starting' : job.state}</span>
+				{usage && <> · {(usage.elapsedMs / 1000).toFixed(1)}s · {usageSpans(usage, usage.estimated)}</>}
+			</text>
 		</box>;
 	})}</>;
 }
 
 function ToolSpinner({ color = c.accent, leading = false }: { color?: string; leading?: boolean }) {
-	const [frame, setFrame] = useState(0);
-	useEffect(() => {
-		const id = setInterval(() => setFrame((f) => (f + 1) % SPINNER.length), 80);
-		return () => clearInterval(id);
-	}, []);
+	const frame = Math.floor(useActivityClock(true) / 100) % SPINNER.length;
 	return <text fg={color} flexShrink={0} wrapMode="none" paddingRight={1}>{leading ? ` ${SPINNER[frame]}` : SPINNER[frame]}</text>;
 }
 
@@ -602,8 +606,8 @@ function LspToolView(props: {
 				titleContent={(
 					<box flexDirection="row" gap={1}>
 						<text fg={c.info}>⌕ lsp {action}</text>
-						{file ? <text fg={c.dim}>{file}</text> : null}
-						<text fg={c.dim}>· {label}</text>
+						{file ? <text fg={c.text}>{file}</text> : null}
+						<text fg={cleanDiagnostics ? c.success : c.subtext}>· {label}</text>
 					</box>
 				)}
 				color={c.info}
@@ -887,8 +891,8 @@ function jobStateColor(state: string): string {
 	if (state === 'running') return c.accent;
 	if (state === 'completed') return c.success;
 	if (state === 'failed') return c.error;
-	if (state === 'paused') return c.warn;
-	return c.dim;
+	if (state === 'paused' || state === 'queued') return c.warn;
+	return c.subtext;
 }
 
 function jobRow(job: Record<string, unknown>): { id: string; agent: string; state: string; elapsed: string | null; description: string } {
@@ -931,17 +935,17 @@ function JobToolView({ args, details, output, isError, streaming, marginTop }: {
 				<box flexDirection="row" paddingLeft={3} overflow="hidden">
 					<text fg={jobIcon.color} flexShrink={0}>{jobIcon.glyph} </text>
 					<text fg={c.tool} attributes={1} flexShrink={0}>{header}</text>
-					<text fg={c.dim} flexShrink={0}> · {listed.length} job{listed.length === 1 ? '' : 's'}</text>
+					<text fg={c.subtext} flexShrink={0}> · <span fg={c.text}>{listed.length}</span> job{listed.length === 1 ? '' : 's'}</text>
 					{streaming ? <ToolSpinner color={statusColor} /> : <text fg={statusColor} flexShrink={0} paddingRight={1}> {statusMark}</text>}
 				</box>
 				{listed.slice(0, 8).map((entry, index) => {
 					const item = jobRow(entry);
 					return (
 						<box key={`${item.id}-${index}`} flexDirection="row" paddingLeft={5} overflow="hidden">
-							<text fg={c.dim} flexShrink={0}>{shortJobId(item.id)}</text>
-							<text fg={c.dim} flexShrink={0}> · {item.agent} · </text>
+							<text fg={c.subtext} flexShrink={0}>{shortJobId(item.id)}</text>
+							<text fg={c.subtext} flexShrink={0}> · <span fg={c.purple}>{item.agent}</span> · </text>
 							<text fg={jobStateColor(item.state)} flexShrink={0}>{item.state}</text>
-							{item.elapsed ? <text fg={c.dim} flexShrink={0}> · {item.elapsed}</text> : null}
+							{item.elapsed ? <text fg={c.subtext} flexShrink={0}> · {item.elapsed}</text> : null}
 							<text fg={c.text} wrapMode="none" truncate flexShrink={1}> · {item.description}</text>
 						</box>
 					);
@@ -958,14 +962,14 @@ function JobToolView({ args, details, output, isError, streaming, marginTop }: {
 		<box flexDirection="row" marginTop={marginTop} paddingLeft={3} overflow="hidden">
 			<text fg={jobIcon.color} flexShrink={0}>{jobIcon.glyph} </text>
 			<text fg={c.tool} attributes={1} flexShrink={0}>{header}</text>
-			<text fg={c.dim} wrapMode="none" truncate flexShrink={1}> · {primary}</text>
+			<text fg={isError || error ? c.error : c.text} wrapMode="none" truncate flexShrink={1}> · {primary}</text>
 			{row ? (
 				<>
-					<text fg={c.dim} flexShrink={0}> · {row.agent} · </text>
+					<text fg={c.subtext} flexShrink={0}> · <span fg={c.purple}>{row.agent}</span> · </text>
 					<text fg={jobStateColor(row.state)} flexShrink={0}>{row.state}</text>
-					{row.elapsed ? <text fg={c.dim} flexShrink={0}> · {row.elapsed}</text> : null}
-					{generation > 0 ? <text fg={c.dim} flexShrink={0}> · gen {generation}</text> : null}
-					{retries > 0 ? <text fg={c.dim} flexShrink={0}> · retries {retries}</text> : null}
+					{row.elapsed ? <text fg={c.subtext} flexShrink={0}> · {row.elapsed}</text> : null}
+					{generation > 0 ? <text fg={c.subtext} flexShrink={0}> · gen {generation}</text> : null}
+					{retries > 0 ? <text fg={c.warn} flexShrink={0}> · retries {retries}</text> : null}
 				</>
 			) : null}
 			{streaming ? <ToolSpinner color={statusColor} /> : <text fg={statusColor} flexShrink={0} paddingRight={1}> {statusMark}</text>}
@@ -1006,8 +1010,8 @@ export function renderMessageView({
 				<box flexDirection="row" marginTop={mt} paddingLeft={2} gap={1} overflow="hidden">
 					<text fg={visual.color} flexShrink={0}>{visual.glyph}</text>
 					<text fg={stateColor} attributes={1} flexShrink={0}>{backgroundCompletionTitle(completion)}</text>
-					<text fg={c.dim} flexShrink={0}>· {completion.producer} · {completion.jobId}</text>
-					{completion.elapsed ? <text fg={c.dim} flexShrink={0}>· {completion.elapsed}</text> : null}
+					<text fg={c.subtext} flexShrink={0}>· <span fg={c.purple}>{completion.producer}</span> · {completion.jobId}</text>
+					{completion.elapsed ? <text fg={c.subtext} flexShrink={0}>· {completion.elapsed}</text> : null}
 				</box>
 			);
 		}
@@ -1103,7 +1107,6 @@ export function renderMessageView({
 					? `${msg.turnDurationMs}ms`
 					: null;
 		const footerTokens = msg.turnTotals ?? msg.turnTokens;
-		const tokensStr = footerTokens ? formatUsage(footerTokens) : null;
 
 		return (
 			<box flexDirection="column" marginTop={mt}>
@@ -1167,9 +1170,9 @@ export function renderMessageView({
 					<box flexDirection="row" gap={1}>
 						<text fg={c.accent}>▣</text>
 						<text fg={c.text}>{agentName}</text>
-						{msg.model && <text fg={c.dim}>· {msg.model}</text>}
-						{durationStr && <text fg={c.dim}>· {durationStr}</text>}
-						{tokensStr && <text fg={c.dim}>· {tokensStr}</text>}
+						{msg.model && <text fg={c.dim}>· <span fg={c.blue}>{msg.model}</span></text>}
+						{durationStr && <text fg={c.dim}>· <span fg={c.text}>{durationStr}</span></text>}
+						{footerTokens && <text fg={c.dim}>· {usageSpans(footerTokens)}</text>}
 						{!isInterrupted && !isError && msg.turnStatus === 'completed' && (
 							<text fg={c.success}>· done</text>
 						)}
@@ -1244,7 +1247,7 @@ export function renderMessageView({
 						icon={icon}
 						title={`Read ${filePath}`}
 						titleContent={<ToolTitleRow icon={icon} toolName={'Read'} toolColor={readColor} fileName={filePath} />}
-						color={c.text}
+						color={c.warn}
 						titleColor={readColor}
 						marginTop={mt}
 						status={toolError ? 'error' : 'success'} running={msg.streaming === true}
@@ -1252,44 +1255,15 @@ export function renderMessageView({
 					/>
 				);
 			}
-			if (tName === 'glob') {
-				const pattern = argsObj.pattern || argsStr.split(' ')[0] || '';
-				const dir = argsObj.path || argsObj.dir || '';
-				return (
-					<InlineTool
-						icon={icon}
-						title={`Glob`}
-						color={c.text}
-						titleColor={readColor}
-						marginTop={mt}
-						status={toolError ? 'error' : 'success'} running={msg.streaming === true}
-						meta={pattern + (dir ? ` in ${dir}` : '')}
-					/>
-				);
-			}
-			if (tName === 'grep') {
-				const pattern = argsObj.pattern || argsStr.split(' ')[0] || '';
-				const dir = argsObj.path || argsObj.dir || '';
-				return (
-					<InlineTool
-						icon={icon}
-						title={`Grep`}
-						color={c.text}
-						titleColor={readColor}
-						marginTop={mt}
-						status={toolError ? 'error' : 'success'} running={msg.streaming === true}
-						meta={pattern + (dir ? ` in ${dir}` : '')}
-					/>
-				);
-			}
-			const displayTitle = argsStr ? `${tName} ${argsStr}` : tName;
+			const pattern = String(argsObj.pattern || argsStr.split(' ')[0] || '');
+			const dir = String(argsObj.path || argsObj.dir || '');
+			const title = tName === 'glob' ? 'Glob' : 'Grep';
 			return (
-				<InlineTool
-					icon={icon}
-					title={displayTitle}
-					color={readColor}
-					titleColor={readColor}
-					marginTop={mt}
+				<InlineTool icon={icon} title={title} color={readColor} marginTop={mt}
+					titleContent={<text wrapMode="none" truncate flexShrink={1} fg={readColor}>
+						{icon} {title} <span fg={c.warn}>{pattern}</span>
+						{dir && <><span fg={c.subtext}> in </span><span fg={c.text}>{dir}</span></>}
+					</text>}
 					status={toolError ? 'error' : 'success'} running={msg.streaming === true}
 				/>
 			);

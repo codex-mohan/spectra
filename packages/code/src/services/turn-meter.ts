@@ -35,6 +35,10 @@ export class TurnMeter {
 	private tools = new Map<string, string>();
 	private phase = 'Connecting';
 
+	get elapsedMs() {
+		return (this.ended ?? performance.now()) - this.started;
+	}
+
 	get active() {
 		return this.ended === undefined;
 	}
