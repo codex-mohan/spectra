@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { writeJsonFileAtomic } from './atomic-file.js';
 
 export type WorkflowIdempotency = 'none' | 'safe' | 'keyed';
 
@@ -208,16 +209,7 @@ export class FileWorkflowStore implements WorkflowStore {
 
 	async save(run: WorkflowRun): Promise<void> {
 		await this.checkRoot(true);
-		const path = this.path(run.id);
-		const temp = path + '.' + randomUUID() + '.tmp';
-		try {
-			await writeFile(temp, JSON.stringify(run), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-			await rename(temp, path);
-		} finally {
-			await unlink(temp).catch(error => {
-				if (!missing(error)) throw error;
-			});
-		}
+		await writeJsonFileAtomic(this.path(run.id), run);
 	}
 
 	async list(): Promise<WorkflowRun[]> {
