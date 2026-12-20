@@ -68,6 +68,8 @@ export interface ChatMessage {
 	attachments?: PromptAttachment[];
 	/** Turn status — set when the assistant turn completes/interrupts/errors */
 	turnStatus?: 'completed' | 'interrupted' | 'error';
+	/** Human-readable reason for an interrupted or failed turn. */
+	turnReason?: string;
 	/** Turn duration in milliseconds */
 	turnDurationMs?: number;
 	/** Token usage reported by the provider for this assistant message. */

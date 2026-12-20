@@ -2,16 +2,17 @@ import { TurnMeter } from '../../services/turn-meter.js';
 import { requestUsage } from '../utils/turn-usage.js';
 import { retainPreference } from '../../services/memory-retention.js';
 import { useRef, useCallback, useMemo } from 'react';
-import type { ChatMessage, ContentBlock, TodoState } from '../types.js';
+import type { ChatMessage, TodoState } from '../types.js';
 import type { Message, AssistantMessage, FileContent, TextContent } from '@mohanscodex/spectra-ai';
 import type { PromptSubmitPayload } from '../prompt-bar.js';
-import { stream } from '@mohanscodex/spectra-ai';
+import { normalizeProviderError, stream } from '@mohanscodex/spectra-ai';
 import type { SessionStore } from '../../services/session-store.js';
 import type { SessionManager } from '../../services/session-manager.js';
 import type { SnapshotManager } from '../../services/snapshot-manager.js';
 import type { AgentEvent } from '@mohanscodex/spectra-agent';
 import type { PromptHistoryService } from '../../services/prompt-history.js';
-import { genId, getMessageBlocks } from '../utils.js';
+import { blocksToText, genId, getMessageBlocks } from '../utils.js';
+import { resolveTurnOutcome, turnOutcomeMetadata } from '../utils/turn-outcome.js';
 import { getAgentDefinition } from '../../agents/index.js';
 import { parseSlashCommand, slashHead } from '../slash-commands.js';
 import { showToast } from '../components/toast.js';
@@ -101,6 +102,19 @@ async function* turnEvents<T>(events: AsyncIterable<T>, signal: AbortSignal) {
 		if (signal.aborted) void iterator.return?.().catch(() => {});
 		else await iterator.return?.();
 	}
+}
+
+function emptyUsage(): AssistantMessage['usage'] {
+	return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
+}
+
+function historySafeAssistantContent(
+	content: AssistantMessage['content'],
+	pendingResults: Map<string, string>,
+): AssistantMessage['content'] {
+	// A tool call is only valid model history once its result has been
+	// persisted. Partial argument previews stay UI-only.
+	return content.filter((part) => part.type !== 'toolCall' || pendingResults.has(part.id));
 }
 
 export function useChatSubmit(deps: UseChatSubmitDeps) {
@@ -413,6 +427,7 @@ Return ONLY the title text, nothing else.`;
 			let interrupted = false;
 			let requestStarted = start;
 			let firstTokenMs: number | undefined;
+			let currentAssistant: AssistantMessage | null = null;
 			const controller = new AbortController();
 			const { signal } = controller;
 			const pendingResults = new Map<string, string>();
@@ -443,20 +458,102 @@ Return ONLY the title text, nothing else.`;
 			let patchTarget: Message | undefined;
 			const cancel = () => {
 				if (!meter.active) return;
+				const reason = 'Interrupted by user';
+				const durationMs = Math.round(meter.snapshot().elapsedMs);
+				const streamingAssistantId = currentAssistantId;
+				const partial = streamingAssistantId ? currentAssistant : null;
+				const partialBlocks = partial ? getMessageBlocks(partial) : undefined;
+				const partialText = partialBlocks ? blocksToText(partialBlocks) : undefined;
+				const partialTokens = partial ? requestUsage(partial.usage, partial.provider) : undefined;
+				const meta = {
+					...turnOutcomeMetadata('interrupted', reason),
+					turnDurationMs: durationMs,
+					turnTotals,
+					...(partialTokens ? { turnTokens: partialTokens } : {}),
+				};
+				const hadAssistant = lastAssistantId !== null;
 				meter.finish();
 				controller.abort();
 				unsubscribe?.();
 				activeTurns.current.delete(runSessionId);
 				isStreamingRef.current = activeTurns.current.size > 0;
 				flushQueuedPatches();
-				const meta = { turnStatus: 'interrupted' as const, turnDurationMs: Math.round(meter.snapshot().elapsedMs), turnTotals };
 				sessionState.set(runSessionId, { status: 'Interrupted', meter });
-				sessionState.setMessagesIn(runSessionId, previous => previous.map(message => {
-					if (message.id === lastAssistantId) return { ...message, ...meta, streaming: false };
-					if (message.role !== 'tool' || !message.streaming || !message.toolCallId || !toolMsgMap.has(message.toolCallId)) return message;
-					return { ...message, streaming: false, toolExecutionStarted: false, toolError: true,
-						content: message.content || 'Interrupted' };
-				}));
+				if (hadAssistant) {
+					sessionState.setMessagesIn(runSessionId, previous => previous.map(message => {
+						if (message.id === lastAssistantId) return {
+							...message,
+							...(partialBlocks ? { blocks: partialBlocks, content: partialText ?? '' } : {}),
+							...meta,
+							streaming: false,
+						};
+						if (message.role !== 'tool' || !message.streaming || !message.toolCallId || !toolMsgMap.has(message.toolCallId)) return message;
+						return { ...message, streaming: false, toolExecutionStarted: false, toolError: true,
+							content: message.content || 'Interrupted' };
+					}));
+				} else {
+					const outcomeId = genId();
+					lastAssistantId = outcomeId;
+					sessionState.addMessageTo(runSessionId, {
+						id: outcomeId,
+						role: 'assistant',
+						content: '',
+						blocks: [],
+						streaming: false,
+						model: persistedTurn.model,
+						agent: persistedTurn.agent,
+						...meta,
+					});
+				}
+				if (streamingAssistantId) {
+					const content = partial ? historySafeAssistantContent(partial.content, pendingResults) : [];
+					const persisted: AssistantMessage = {
+						...(partial ?? {
+							role: 'assistant' as const,
+							content: [],
+							provider: persistedTurn.provider,
+							model: persistedTurn.model,
+							usage: emptyUsage(),
+							stopReason: 'aborted' as const,
+							timestamp: Date.now(),
+						}),
+						content,
+						stopReason: 'aborted',
+						errorMessage: reason,
+						metadata: {
+							...partial?.metadata,
+							...persistedTurn,
+							...meta,
+							turnTokens: partialTokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+							...(content.length === 0 ? { outcomeOnly: true } : {}),
+						},
+					};
+					persistMessage(runSessionId, persisted);
+					if (content.some((part) => part.type === 'text')) {
+						persistMessage(runSessionId, {
+							role: 'user',
+							content: '[Response interrupted by user]',
+							timestamp: Date.now(),
+							metadata: { hidden: true },
+						});
+					}
+					currentAssistantId = null;
+					currentAssistant = null;
+				} else if (hadAssistant) {
+					updateLastAssistantMeta(runSessionId, meta);
+				} else {
+					persistMessage(runSessionId, {
+						role: 'assistant',
+						content: [],
+						provider: persistedTurn.provider,
+						model: persistedTurn.model,
+						usage: emptyUsage(),
+						stopReason: 'aborted',
+						errorMessage: reason,
+						timestamp: Date.now(),
+						metadata: { ...persistedTurn, ...meta, outcomeOnly: true },
+					});
+				}
 				// Providers require a result for each persisted tool call before
 				// accepting another prompt. Incomplete argument previews are UI-only.
 				for (const [toolCallId, toolName] of pendingResults) {
@@ -466,7 +563,6 @@ Return ONLY the title text, nothing else.`;
 						metadata: { ...persistedTurn },
 					});
 				}
-				if (lastAssistantId && !currentAssistantId) updateLastAssistantMeta(runSessionId, meta);
 				void browserManager.freezeSession(runSessionId);
 				void pluginHost.runTurnEnd(runSessionId, 'Interrupted');
 			};
@@ -570,6 +666,7 @@ Return ONLY the title text, nothing else.`;
 						requestStarted = performance.now();
 						firstTokenMs = undefined;
 						partialToolJson.clear();
+						currentAssistant = ev.message as AssistantMessage;
 						const newId = genId();
 						currentAssistantId = lastAssistantId = newId;
 						sessionState.addMessageTo(runSessionId, {
@@ -584,15 +681,13 @@ Return ONLY the title text, nothing else.`;
 					}
 					if (ev.type === 'message_update' && ev.message.role === 'assistant' && currentAssistantId) {
 						const m = ev.message as AssistantMessage;
+						currentAssistant = m;
 						const assistantEvent = ev.assistantMessageEvent;
 						// A partial tool call has its own card. Avoid serializing the
 						// entire growing argument object on every token.
 						if (assistantEvent.type !== 'toolcall_delta') {
 							const blocks = getMessageBlocks(m);
-							const textContent = blocks
-								.filter((b): b is ContentBlock & { type: 'text' } => b.type === 'text')
-								.map((b) => b.content)
-								.join('\n');
+							const textContent = blocksToText(blocks);
 							queuePatch(currentAssistantId, { content: textContent, blocks });
 						}
 						if ('delta' in assistantEvent && assistantEvent.delta) firstTokenMs ??= performance.now() - requestStarted;
@@ -628,28 +723,33 @@ Return ONLY the title text, nothing else.`;
 					}
 					if (ev.type === 'message_end' && ev.message.role === 'assistant' && currentAssistantId) {
 						const m = ev.message as AssistantMessage;
+						currentAssistant = m;
 						const generationMs = performance.now() - requestStarted;
 						const turnTokens = requestUsage(m.usage, m.provider);
 						interrupted = m.stopReason === 'aborted';
 						const contextUsage = recordContextUsage(runSessionId, m);
 						const blocks = getMessageBlocks(m);
-						const isError = m.stopReason === 'error' || m.stopReason === 'aborted';
-						const errorText = isError && m.errorMessage ? `[error] ${m.errorMessage}` : '';
-						const displayBlocks = blocks.length === 0 && errorText
-							? [{ type: 'text' as const, content: errorText }]
-							: blocks;
-						const textContent = displayBlocks
-							.filter((b): b is ContentBlock & { type: 'text' } => b.type === 'text')
-							.map((b) => b.content)
-							.join('\n');
+						const outcome = resolveTurnOutcome({
+							status: m.metadata?.turnStatus,
+							reason: m.metadata?.turnReason,
+							errorMessage: m.errorMessage,
+							stopReason: m.stopReason,
+						});
+						const outcomePatch = outcome.status
+							? {
+								turnStatus: outcome.status,
+								...(outcome.reason ? { turnReason: outcome.reason } : {}),
+							}
+							: {};
+						const textContent = blocksToText(blocks);
 						const duration = performance.now() - start;
 						const reported = { ...turnTotals };
 						flushQueuedPatches();
 						sessionState.updateMessageIn(runSessionId, currentAssistantId, {
 							content: textContent,
-							blocks: displayBlocks,
+							blocks,
 							streaming: false,
-							turnStatus: isError ? 'error' : undefined,
+							...outcomePatch,
 							turnTokens,
 							turnTotals: reported,
 							turnDurationMs: Math.round(duration),
@@ -664,6 +764,8 @@ Return ONLY the title text, nothing else.`;
 								turnDurationMs: Math.round(duration),
 								turnTokens,
 								contextUsage,
+								...outcomePatch,
+								...(outcome.status && outcome.status !== 'completed' ? { turnTotals: reported } : {}),
 							},
 						};
 						persistMessage(runSessionId, patchTarget);
@@ -694,11 +796,12 @@ Return ONLY the title text, nothing else.`;
 							costUsd: turnCost,
 						});
 						currentAssistantId = null;
+						currentAssistant = null;
 
 						if (firstUserMessageRef.current) {
 							const userText = firstUserMessageRef.current;
 							firstUserMessageRef.current = null;
-							const assistantText = typeof m.content === 'string' ? m.content : '';
+							const assistantText = textContent;
 							fireTitleAgent(userText, assistantText).catch(() => {});
 						}
 
@@ -789,15 +892,20 @@ Return ONLY the title text, nothing else.`;
 						}
 						void pluginHost.runTurnEnd(runSessionId, errMsg);
 						if (interrupted || sessionState.getState(runSessionId).status === 'Interrupted') {
+							const reason = last?.role === 'assistant' && last.errorMessage
+								? last.errorMessage
+								: 'Response interrupted';
+							const outcome = turnOutcomeMetadata('interrupted', reason);
 							sessionState.setStatusIn(runSessionId, 'Interrupted');
-							if (lastAssistantId) sessionState.updateMessageIn(runSessionId, lastAssistantId, { turnStatus: 'interrupted', turnTotals });
-							updateLastAssistantMeta(runSessionId, { turnStatus: 'interrupted', turnTotals });
+							if (lastAssistantId) sessionState.updateMessageIn(runSessionId, lastAssistantId, { ...outcome, turnTotals });
+							updateLastAssistantMeta(runSessionId, { ...outcome, turnTotals });
 						} else if (errMsg) {
+							const outcome = turnOutcomeMetadata('error', errMsg);
 							sessionState.setStatusIn(runSessionId, 'Error');
 							if (lastAssistantId) {
-								sessionState.updateMessageIn(runSessionId, lastAssistantId, { turnStatus: 'error', turnTotals });
+								sessionState.updateMessageIn(runSessionId, lastAssistantId, { ...outcome, turnTotals });
 							}
-							updateLastAssistantMeta(runSessionId, { turnStatus: 'error', turnTotals });
+							updateLastAssistantMeta(runSessionId, { ...outcome, turnTotals });
 						} else {
 							sessionState.setStatusIn(runSessionId, 'Ready');
 							if (lastAssistantId) {
@@ -809,44 +917,98 @@ Return ONLY the title text, nothing else.`;
 			}
 			} catch (err) {
 				if (signal.aborted || sessionState.getState(runSessionId).meter !== meter) return;
-				const message = err instanceof Error ? err.message : String(err);
-				const errId = currentAssistantId || genId();
-				const errorAssistant: AssistantMessage = {
-					role: 'assistant',
-					content: [],
-					provider: persistedTurn.provider,
-					model: persistedTurn.model,
-					usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
-					stopReason: 'error',
-					errorMessage: message,
-					timestamp: Date.now(),
-					metadata: { turnStatus: 'error' },
+				const details = normalizeProviderError(err);
+				const reason = details.message || 'Model request failed';
+				const durationMs = Math.round(meter.snapshot().elapsedMs);
+				const partial = currentAssistantId ? currentAssistant : null;
+				const blocks = partial ? getMessageBlocks(partial) : [];
+				const textContent = blocksToText(blocks);
+				const turnTokens = partial ? requestUsage(partial.usage, partial.provider) : undefined;
+				const meta = {
+					...turnOutcomeMetadata('error', reason),
+					turnDurationMs: durationMs,
+					turnTotals,
+					...(turnTokens ? { turnTokens } : {}),
 				};
-				if (!currentAssistantId) {
+				const hadAssistant = lastAssistantId !== null;
+				flushQueuedPatches();
+				if (currentAssistantId) {
+					sessionState.updateMessageIn(runSessionId, currentAssistantId, {
+						content: textContent,
+						blocks,
+						streaming: false,
+						...meta,
+					});
+				} else if (lastAssistantId) {
+					sessionState.updateMessageIn(runSessionId, lastAssistantId, { ...meta, streaming: false });
+				} else {
+					const errId = genId();
+					lastAssistantId = errId;
 					sessionState.addMessageTo(runSessionId, {
 						id: errId,
 						role: 'assistant',
-						content: `[error] ${message}`,
-						blocks: [{ type: 'text', content: `[error] ${message}` }],
+						content: '',
+						blocks: [],
 						streaming: false,
 						model: persistedTurn.model,
 						agent: persistedTurn.agent,
-						turnStatus: 'error',
+						...meta,
 					});
+				}
+				if (currentAssistantId) {
+					const content = partial ? historySafeAssistantContent(partial.content, pendingResults) : [];
+					const errorAssistant: AssistantMessage = {
+						...(partial ?? {
+							role: 'assistant' as const,
+							content: [],
+							provider: persistedTurn.provider,
+							model: persistedTurn.model,
+							usage: emptyUsage(),
+							stopReason: 'error' as const,
+							timestamp: Date.now(),
+						}),
+						content,
+						stopReason: 'error',
+						errorMessage: reason,
+						metadata: {
+							...partial?.metadata,
+							...persistedTurn,
+							...meta,
+							turnTokens: turnTokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+							error: details,
+							...(content.length === 0 ? { outcomeOnly: true } : {}),
+						},
+					};
+					persistMessage(runSessionId, errorAssistant);
+					currentAssistantId = null;
+					currentAssistant = null;
+				} else if (hadAssistant) {
+					updateLastAssistantMeta(runSessionId, meta);
 				} else {
-					sessionState.updateMessageIn(runSessionId, errId, {
-						content: `[error] ${message}`,
-						blocks: [{ type: 'text', content: `[error] ${message}` }],
-						streaming: false,
+					persistMessage(runSessionId, {
 						role: 'assistant',
-						turnStatus: 'error',
+						content: [],
+						provider: persistedTurn.provider,
+						model: persistedTurn.model,
+						usage: emptyUsage(),
+						stopReason: 'error',
+						errorMessage: reason,
+						timestamp: Date.now(),
+						metadata: { ...persistedTurn, ...meta, error: details, outcomeOnly: true },
 					});
 				}
-				persistMessage(runSessionId, errorAssistant);
-				if (lastAssistantId) {
-					sessionState.updateMessageIn(runSessionId, lastAssistantId, { turnStatus: 'error', streaming: false, turnTotals });
+				for (const [toolCallId, toolName] of pendingResults) {
+					persistMessage(runSessionId, {
+						role: 'toolResult',
+						toolCallId,
+						toolName,
+						isError: true,
+						timestamp: Date.now(),
+						content: [{ type: 'text', text: `Turn failed: ${reason}` }],
+						metadata: { ...persistedTurn },
+					});
 				}
-				updateLastAssistantMeta(runSessionId, { turnStatus: 'error', turnTotals });
+				pendingResults.clear();
 				sessionState.setStatusIn(runSessionId, 'Error');
 			} finally {
 				unsubscribe?.();

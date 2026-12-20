@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import type { ChatMessage } from '../tui/types.js';
 
 vi.mock('@opentui/core', () => ({
@@ -95,6 +98,30 @@ describe('session cost hydration', () => {
 		expect(converted.costSoFar).toBe(0);
 	});
 });
+
+describe('agent history filtering', () => {
+	it('drops outcome-only assistant records before restoring model history', async () => {
+		const { filterHistoryForAgent } = await import('../services/session-history.js');
+		const history = filterHistoryForAgent([
+			{ role: 'user', content: 'hello', timestamp: 1 },
+			{
+				role: 'assistant', content: [], provider: 'openai', model: 'test-model',
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+				stopReason: 'error', errorMessage: 'Request timed out', timestamp: 2,
+				metadata: { outcomeOnly: true },
+			},
+			{
+				role: 'assistant', content: [{ type: 'text', text: 'Partial answer' }], provider: 'openai', model: 'test-model',
+				usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12 },
+				stopReason: 'error', errorMessage: 'Network reset', timestamp: 3,
+			},
+		] as any);
+
+		expect(history).toHaveLength(2);
+		expect(history[1]?.role).toBe('assistant');
+	});
+});
+
 describe('session message hydration', () => {
 	it('hydrates persisted file attachments with display badges', async () => {
 		// Dynamic import keeps the hoisted OpenTUI mock in place before the module loads.
@@ -288,9 +315,129 @@ describe('session message hydration', () => {
 
 		expect(converted.messages[0]).toMatchObject({
 			role: 'assistant',
-			content: '[error] Request timed out',
+			content: '',
 			turnStatus: 'error',
+			turnReason: 'Request timed out',
 		});
+	});
+
+	it('preserves partial content and the failure reason when reopening a failed turn', async () => {
+		const { sdkMessagesToChatMessages } = await import('../tui/utils/session-messages.js');
+		const converted = sdkMessagesToChatMessages({
+			model: 'test-model',
+			messages: [{
+				role: 'assistant',
+				content: [{ type: 'text', text: 'Partial answer before the connection dropped' }],
+				provider: 'openai',
+				model: 'test-model',
+				usage: { input: 20, output: 7, cacheRead: 0, cacheWrite: 0, totalTokens: 27 },
+				stopReason: 'error',
+				errorMessage: 'Network connection reset',
+				metadata: { turnStatus: 'error', turnReason: 'Network connection reset' },
+				timestamp: Date.now(),
+			}],
+		});
+
+		expect(converted.messages[0]).toMatchObject({
+			role: 'assistant',
+			content: 'Partial answer before the connection dropped',
+			turnStatus: 'error',
+			turnReason: 'Network connection reset',
+		});
+		expect(converted.messages[0]?.blocks).toEqual([
+			{ type: 'text', content: 'Partial answer before the connection dropped' },
+		]);
+	});
+
+	it('preserves partial content and the interruption reason when reopening an interrupted turn', async () => {
+		const { sdkMessagesToChatMessages } = await import('../tui/utils/session-messages.js');
+		const converted = sdkMessagesToChatMessages({
+			model: 'test-model',
+			messages: [{
+				role: 'assistant',
+				content: [{ type: 'text', text: 'Partial interrupted answer' }],
+				provider: 'openai',
+				model: 'test-model',
+				usage: { input: 12, output: 4, cacheRead: 0, cacheWrite: 0, totalTokens: 16 },
+				stopReason: 'aborted',
+				errorMessage: 'Interrupted by user',
+				metadata: { turnStatus: 'interrupted', turnReason: 'Interrupted by user' },
+				timestamp: Date.now(),
+			}],
+		});
+
+		expect(converted.messages[0]).toMatchObject({
+			role: 'assistant',
+			content: 'Partial interrupted answer',
+			turnStatus: 'interrupted',
+			turnReason: 'Interrupted by user',
+		});
+	});
+
+	it('round-trips a partial failure outcome through SQLite reopen', async () => {
+		const { SessionStore } = await import('../services/session-store.js');
+		const { sdkMessagesToChatMessages } = await import('../tui/utils/session-messages.js');
+		const dir = mkdtempSync(join(tmpdir(), 'spectra-outcome-'));
+		let reopened: InstanceType<typeof SessionStore> | undefined;
+		try {
+			const store = new SessionStore(dir);
+			const session = store.create({ title: 'Failed turn', model: 'test-model', provider: 'openai' });
+			store.addMessage(session.id, { role: 'user', content: 'Explain this', timestamp: 1 });
+			store.addMessage(session.id, {
+				role: 'assistant',
+				content: [{ type: 'text', text: 'Partial answer' }],
+				provider: 'openai',
+				model: 'test-model',
+				usage: { input: 20, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 25 },
+				stopReason: 'error',
+				errorMessage: 'Rate limit exceeded',
+				timestamp: 2,
+				metadata: {
+					turnStatus: 'error',
+					turnReason: 'Rate limit exceeded',
+					turnTokens: { input: 20, output: 5, cacheRead: 0, cacheWrite: 0 },
+				},
+			});
+			store.close();
+
+			reopened = new SessionStore(dir);
+			const loaded = reopened.get(session.id);
+			const converted = sdkMessagesToChatMessages(loaded!);
+
+			expect(converted.messages[1]).toMatchObject({
+				role: 'assistant',
+				content: 'Partial answer',
+				turnStatus: 'error',
+				turnReason: 'Rate limit exceeded',
+			});
+		} finally {
+			reopened?.close();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('migrates legacy synthetic error blocks into the structured outcome', async () => {
+		const { sdkMessagesToChatMessages } = await import('../tui/utils/session-messages.js');
+		const converted = sdkMessagesToChatMessages({
+			model: 'test-model',
+			messages: [{
+				role: 'assistant',
+				content: [{ type: 'text', text: '[error] Request timed out' }],
+				provider: 'openai',
+				model: 'test-model',
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+				stopReason: 'error',
+				timestamp: Date.now(),
+			}],
+		});
+
+		expect(converted.messages[0]).toMatchObject({
+			role: 'assistant',
+			content: '',
+			turnStatus: 'error',
+			turnReason: 'Request timed out',
+		});
+		expect(converted.messages[0]?.blocks).toEqual([]);
 	});
 
 	it('preserves structured Ask details for transcript rendering', async () => {

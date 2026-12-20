@@ -29,7 +29,7 @@ export function HelpDialog({ registry, query, termWidth, termHeight, onClose, re
 	const keyWidth = Math.min(24, Math.floor(inner * 0.38));
 	const footer = height >= 10;
 	const details = height >= 13;
-	const rows = Math.max(1, height - 5 - (footer ? 2 : 0) - (details ? 3 : 0));
+	const rows = Math.max(1, height - 6 - (footer ? 2 : 0) - (details ? 3 : 0));
 	const range = getCenteredWindow(entries.length, selected, rows);
 	const move = (by: number) => setPosition(Math.max(0, Math.min(entries.length - 1, selected + by)));
 	const filter = (value: string) => {
@@ -65,7 +65,7 @@ export function HelpDialog({ registry, query, termWidth, termHeight, onClose, re
 			footer={footer ? <text fg={c.subtext} height={1}>{truncateMenuText(
 				inner < 54 ? `Tab ${next}  ↑ ↓ move  Esc close` : `Tab ${next}   ↑ ↓ move   PgUp PgDn page   Esc close`, inner)}</text> : undefined}>
 			<box paddingX={2} onMouseScroll={event => move(event.scroll?.direction === 'up' ? -1 : 1)}>
-				<box height={1} flexDirection="row">
+				<box height={1} flexDirection="row" marginBottom={1}>
 					<text fg={c.accent}>› </text>
 					<input focused value={search} onInput={filter} flexGrow={1}
 						placeholder="Search shortcuts and commands…" placeholderColor={c.subtext}

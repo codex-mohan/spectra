@@ -133,3 +133,84 @@ describe('drafts typed during a response', () => {
 		expect(resetInput).toHaveBeenCalledOnce();
 	});
 });
+
+describe('interrupted turn persistence', () => {
+	beforeEach(() => vi.clearAllMocks());
+
+	it('persists partial assistant text with the interruption reason for session reopen', async () => {
+		let started!: () => void;
+		let release!: () => void;
+		const pending = new Promise<void>((resolve) => { release = resolve; });
+		const streaming = new Promise<void>((resolve) => { started = resolve; });
+		const state: { meter?: TurnMeter; status: string } = { status: 'Ready' };
+		const messages: any[] = [];
+		const persisted: any[] = [];
+		const ref = <T,>(current: T) => ({ current });
+		const hook = useChatSubmit({
+			sessionId: ref('session-1'),
+			selectedAgentRef: ref('build'), selectedModelRef: ref('test-model'),
+			selectedProviderRef: ref('openai'), thinkingEffortRef: ref(undefined),
+			revertPoint: null,
+			sessionStore: ref({ get: () => undefined, addMessage: (_id: string, message: any) => persisted.push(message) }),
+			sessionState: {
+				set: (_id: string, patch: object) => Object.assign(state, patch),
+				getState: () => state,
+				addMessageTo: (_id: string, message: any) => messages.push(message),
+				setMessagesIn: (_id: string, update: (items: any[]) => any[]) => messages.splice(0, messages.length, ...update(messages)),
+				updateMessageIn: (_id: string, id: string, patch: object) => Object.assign(messages.find((m) => m.id === id), patch),
+				setStatusIn: (_id: string, status: string) => { state.status = status; },
+				setTokenUsageIn: vi.fn(), setElapsedMsIn: vi.fn(), setTokPerSecIn: vi.fn(),
+			},
+			getPromptEstimate: () => 0, recordContextUsage: vi.fn(),
+			snapshotManager: ref({ track: async () => undefined }),
+			promptHistoryService: ref({ append: vi.fn() }),
+			isStreamingRef: ref(false),
+			setDraftText: vi.fn(), setSubmitKey: vi.fn(), setSlashSelected: vi.fn(),
+			setTokPerSec: vi.fn(), setElapsedMs: vi.fn(), setRoute: vi.fn(),
+			getOrCreateAgent: async () => ({
+				async *run() {
+					const message = {
+						role: 'assistant', provider: 'openai', model: 'test-model',
+						usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0, totalTokens: 12 },
+						content: [{ type: 'text', text: 'Partial answer' }], stopReason: 'stop', timestamp: Date.now(),
+					};
+					yield { type: 'message_start', message };
+					yield {
+						type: 'message_update', message,
+						assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Partial answer', partial: message },
+					};
+					started();
+					await pending;
+				},
+			}),
+		} as unknown as Parameters<typeof useChatSubmit>[0]);
+
+		const run = hook.submitPrompt({ text: 'first prompt', attachments: [] });
+		await streaming;
+		hook.cancelTurn('session-1');
+		release();
+		await run;
+
+		expect(messages.at(-1)).toMatchObject({
+			role: 'assistant',
+			content: 'Partial answer',
+			streaming: false,
+			turnStatus: 'interrupted',
+			turnReason: 'Interrupted by user',
+		});
+		const assistant = persisted.find((message) => message.role === 'assistant');
+		expect(assistant).toMatchObject({
+			role: 'assistant',
+			content: [{ type: 'text', text: 'Partial answer' }],
+			stopReason: 'aborted',
+			errorMessage: 'Interrupted by user',
+			metadata: expect.objectContaining({
+				turnStatus: 'interrupted',
+				turnReason: 'Interrupted by user',
+			}),
+		});
+		expect(persisted).toContainEqual(expect.objectContaining({
+			role: 'user', content: '[Response interrupted by user]', metadata: { hidden: true },
+		}));
+	});
+});

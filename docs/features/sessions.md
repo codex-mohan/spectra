@@ -57,7 +57,7 @@ The [headless runner](headless.md) validates explicit resume IDs against workspa
 6. Fork copies the session, appends ` (fork)` to the title, and clones the message array (`session-store.ts:278-291`). The message-controls fork additionally truncates to the selected message (`tui/app.tsx:1429-1438`).
 7. Child sessions are created by the `task` tool with a parent id, title `<agent>: <description>` (80 chars), and the subagent's model/provider; child directory is always `process.cwd()`.
 8. `delete` removes the session row; `messages` and `checkpoints` disappear through `ON DELETE CASCADE`. Child rows keep existing with `parent_id` set to `NULL` (`ON DELETE SET NULL`).
-9. Interrupts: an empty trailing assistant message is popped; an assistant text turn gets a hidden `[Response interrupted by user]` user marker persisted to the session (`session-manager.ts:316-344`).
+9. Interrupts: the TUI persists any partial assistant content with `turnStatus: 'interrupted'` and `turnReason`, appends a hidden `[Response interrupted by user]` user marker when text arrived, and writes synthetic error results for pending tool calls. Outcome-only records remain visible on reopen but are filtered from model history. The `SessionManager.runPrompt` path still pops an empty trailing assistant message and marks assistant text interrupts with the hidden user marker (`session-manager.ts:316-344`).
 
 ## State / persistence
 

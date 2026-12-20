@@ -6,6 +6,7 @@ import type { ChatMessage } from '../tui/types.js';
 import type { AgentRegistryConfig } from '../agents/registry.js';
 import type { CustomProviderConfig } from './config.js';
 import type { JobRecord } from './job-registry.js';
+import { filterHistoryForAgent } from './session-history.js';
 
 export type SessionStatus = 'idle' | 'busy' | 'error';
 
@@ -122,7 +123,7 @@ export class SessionManager {
 			isStreaming: false,
 			agentKey: null,
 			securityManager: null,
-			loadedMessages: sessionData.messages as unknown as Message[],
+			loadedMessages: filterHistoryForAgent(sessionData.messages as unknown as Message[]),
 		};
 		this.sessions.set(sessionData.id, state);
 		return state;
@@ -184,7 +185,7 @@ export class SessionManager {
 		state.thinkingEffort = thinkingEffort;
 
 		if (state.loadedMessages.length > 0) {
-			result.agent.restoreHistory(state.loadedMessages);
+			result.agent.restoreHistory(filterHistoryForAgent(state.loadedMessages));
 			state.loadedMessages = [];
 		}
 

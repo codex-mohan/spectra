@@ -1098,8 +1098,9 @@ export function renderMessageView({
 		// Build turn footer: agent · model · duration · status
 		const agentName = msg.agent || 'build';
 		const showFooter = !msg.streaming && msg.turnStatus != null;
-		const isInterrupted = msg.turnStatus === 'interrupted';
-		const isError = msg.turnStatus === 'error';
+		const outcomeStatus = msg.turnStatus === 'error' || msg.turnStatus === 'interrupted'
+			? msg.turnStatus
+			: undefined;
 		const durationStr =
 			msg.turnDurationMs && msg.turnDurationMs > 1000
 				? `${(msg.turnDurationMs / 1000).toFixed(1)}s`
@@ -1107,6 +1108,12 @@ export function renderMessageView({
 					? `${msg.turnDurationMs}ms`
 					: null;
 		const footerTokens = msg.turnTotals ?? msg.turnTokens;
+		const hasFooterTokens = footerTokens != null && (
+			footerTokens.input > 0
+			|| footerTokens.output > 0
+			|| (footerTokens.cacheRead ?? 0) > 0
+			|| (footerTokens.cacheWrite ?? 0) > 0
+		);
 
 		return (
 			<box flexDirection="column" marginTop={mt}>
@@ -1160,11 +1167,35 @@ export function renderMessageView({
 							);
 						})()}
 					</box>
-				) : (
-					<text fg={isInterrupted ? c.dim : c.text} paddingLeft={3}>
+				) : msg.content ? (
+					<text fg={c.text} paddingLeft={3}>
 						{msg.content}
 					</text>
-				)}
+				) : null}
+			{outcomeStatus && (() => {
+				const isError = outcomeStatus === 'error';
+				const color = isError ? c.error : c.warn;
+				return (
+					<box
+						flexDirection="column"
+						marginTop={1}
+						paddingLeft={2}
+						paddingRight={2}
+						paddingTop={1}
+						paddingBottom={1}
+						backgroundColor={c.bgTool}
+						border={['left']}
+						customBorderChars={SB}
+						borderColor={color}
+					>
+						<box flexDirection="row" gap={1}>
+							<text fg={color} flexShrink={0}>{isError ? '✖' : '⊘'}</text>
+							<text fg={color} attributes={1}>{isError ? 'Request failed' : 'Interrupted'}</text>
+						</box>
+						{msg.turnReason ? <text fg={c.text} wrapMode="char">{msg.turnReason}</text> : null}
+					</box>
+				);
+			})()}
 			{showFooter && (
 				<box flexDirection="column" paddingLeft={3} marginTop={1}>
 					<box flexDirection="row" gap={1}>
@@ -1172,8 +1203,8 @@ export function renderMessageView({
 						<text fg={c.text}>{agentName}</text>
 						{msg.model && <text fg={c.dim}>· <span fg={c.blue}>{msg.model}</span></text>}
 						{durationStr && <text fg={c.dim}>· <span fg={c.text}>{durationStr}</span></text>}
-						{footerTokens && <text fg={c.dim}>· {usageSpans(footerTokens)}</text>}
-						{!isInterrupted && !isError && msg.turnStatus === 'completed' && (
+						{hasFooterTokens && <text fg={c.dim}>· {usageSpans(footerTokens!)}</text>}
+						{msg.turnStatus === 'completed' && (
 							<text fg={c.success}>· done</text>
 						)}
 					</box>

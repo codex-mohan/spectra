@@ -19,6 +19,12 @@ export function getMessageBlocks(msg: AssistantMessage): ContentBlock[] {
 			blocks.push({ type: 'toolCall', name: tc.name, args: JSON.stringify(tc.arguments, null, 2) });
 		}
 	}
-	if (msg.errorMessage) blocks.push({ type: 'text', content: `[error] ${msg.errorMessage}` });
 	return blocks;
+}
+
+export function blocksToText(blocks: readonly ContentBlock[]): string {
+	return blocks
+		.filter((block): block is ContentBlock & { type: 'text' } => block.type === 'text')
+		.map((block) => block.content)
+		.join('\n');
 }

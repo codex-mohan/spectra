@@ -2,9 +2,10 @@ import { toolResultImages, toolResultText } from '../live-tool-streaming.js';
 import { requestUsage } from './turn-usage.js';
 import type { FileContent, Message } from '@mohanscodex/spectra-ai';
 import type { ChatMessage } from '../types.js';
-import { genId } from '../utils.js';
+import { blocksToText, genId } from '../utils.js';
 import { getFileVisual } from './file-visuals.js';
 import type { PromptAttachment } from '../prompt-bar.js';
+import { resolveTurnOutcome } from './turn-outcome.js';
 
 export interface ConvertedMessages {
 	messages: ChatMessage[];
@@ -118,18 +119,40 @@ export function sdkMessagesToChatMessages(data: {
 		}
 		if (m.role === 'assistant') {
 			const contentArr = Array.isArray(m.content) ? m.content : [];
-			const blocks = contentArr.map((block: unknown) => {
+			let blocks = contentArr.map((block: unknown) => {
 				const b = block as Record<string, unknown>;
 				if (b.type === 'text') return { type: 'text' as const, content: (b.text as string) || '' };
 				if (b.type === 'thinking') return { type: 'thinking' as const, content: (b.thinking as string) || (b.content as string) || '' };
 				if (b.type === 'toolCall') return { type: 'toolCall' as const, name: (b.name as string) || '', args: JSON.stringify(b.arguments || {}) };
 				return { type: 'text' as const, content: '' };
 			});
-			const isError = m.stopReason === 'error' || m.stopReason === 'aborted';
-			const errorMessage = typeof m.errorMessage === 'string' ? m.errorMessage : '';
-			if (isError && blocks.length === 0 && errorMessage) blocks.push({ type: 'text', content: `[error] ${errorMessage}` });
-			const textContent = blocks.filter((b) => b.type === 'text').map((b) => b.content).join('\n');
 			const metadata = (m.metadata || {}) as Record<string, unknown>;
+			const metadataError = isRecord(metadata.error) && typeof metadata.error.message === 'string'
+				? metadata.error.message.trim()
+				: '';
+			const errorMessage = typeof m.errorMessage === 'string' ? m.errorMessage.trim() : '';
+			let legacyReason: string | undefined;
+			blocks = blocks.filter((block, index) => {
+				if (block.type !== 'text') return true;
+				const text = block.content.trim();
+				const knownReason = errorMessage || metadataError;
+				if (knownReason && text === `[error] ${knownReason}`) return false;
+				if (!knownReason && index === blocks.length - 1) {
+					const match = /^\[error\]\s*([\s\S]+)$/.exec(text);
+					if (match) {
+						legacyReason = match[1]!.trim();
+						return false;
+					}
+				}
+				return true;
+			});
+			const outcome = resolveTurnOutcome({
+				status: metadata.turnStatus,
+				reason: metadata.turnReason,
+				errorMessage: errorMessage || metadataError || legacyReason,
+				stopReason: m.stopReason,
+			});
+			const textContent = blocksToText(blocks);
 			const usage = m.usage as Record<string, unknown> | undefined;
 			const rawTotals = metadata.turnTotals as Record<string, unknown> | undefined;
 			const turnTotals = rawTotals && typeof rawTotals.input === 'number' && typeof rawTotals.output === 'number'
@@ -160,7 +183,8 @@ export function sdkMessagesToChatMessages(data: {
 				id,
 				role: 'assistant' as const,
 				content: textContent,
-				turnStatus: (metadata.turnStatus as 'completed' | 'interrupted' | 'error' | undefined) ?? (isError ? 'error' : undefined),
+				turnStatus: outcome.status,
+				...(outcome.reason ? { turnReason: outcome.reason } : {}),
 				blocks,
 				model: (m.model as string) || data.model,
 				turnDurationMs: metadata.turnDurationMs as number | undefined,

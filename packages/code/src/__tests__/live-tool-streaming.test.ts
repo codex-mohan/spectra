@@ -196,6 +196,30 @@ describe('live tool streaming', () => {
 		expect(finalText).not.toContain('↑900');
 	});
 
+	it('keeps partial assistant text and shows the structured failure reason', () => {
+		const view = renderMessageView({
+			msg: {
+				id: 'assistant-failed',
+				role: 'assistant',
+				content: 'Partial answer',
+				streaming: false,
+				turnStatus: 'error',
+				turnReason: 'Network connection reset',
+				model: 'test-model',
+				agent: 'build',
+				turnDurationMs: 1_200,
+				turnTokens: { input: 20, output: 7 },
+			},
+		});
+		const text = findIntrinsic(view, 'text')
+			.map(textContent)
+			.join(' ');
+
+		expect(text).toContain('Partial answer');
+		expect(text).toContain('Request failed');
+		expect(text).toContain('Network connection reset');
+	});
+
 	it('disables unstyled preview for streaming bash commands', () => {
 		const view = renderMessageView({
 			msg: {

@@ -17,6 +17,7 @@ import { initProviders } from '@mohanscodex/spectra-ai';
 import type { AssistantMessage, Context, Message, ContextMessage } from '@mohanscodex/spectra-ai';
 import { Agent } from '@mohanscodex/spectra-agent';
 import { createCodingSession } from '../../runtime/session.js';
+import { filterHistoryForAgent } from '../../services/session-history.js';
 import type { AgentTool, BeforeModelCallContext } from '@mohanscodex/spectra-agent';
 import { assembleWorkspaceTools } from '../../tools/index.js';
 import { browserManager } from '../../browser/manager.js';
@@ -306,7 +307,8 @@ export function useAgent(deps: UseAgentDeps) {
 				beforeModelCall,
 			});
 
-			if (history && history.length > 0) agent.restoreHistory(history);
+			const modelHistory = history ? filterHistoryForAgent(history) : [];
+			if (modelHistory.length > 0) agent.restoreHistory(modelHistory);
 			agentsMapRef.current.set(sessionKey, agent);
 			void pluginHost.runSessionStart(sessionId);
 			agentConfigFingerprintsRef.current.set(sessionKey, runtimeFingerprint(runtimeConfig));
@@ -348,8 +350,9 @@ export function useAgent(deps: UseAgentDeps) {
 			messages: Message[],
 		) => {
 			const agent = await getOrCreateAgent(sessionId, selectedModel, provider, selectedAgent, customProviders, thinkingEffort);
-			if (agent && !agent.isStreaming && messages.length > 0) {
-				agent.restoreHistory(messages);
+			const modelHistory = filterHistoryForAgent(messages);
+			if (agent && !agent.isStreaming && modelHistory.length > 0) {
+				agent.restoreHistory(modelHistory);
 			}
 				const restored = restoreLatestContextSnapshot(messages);
 				if (restored) contextUsageRef.current.set(`${sessionId}:session`, restored);
