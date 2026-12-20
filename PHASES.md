@@ -70,7 +70,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 
 **Phase 9 progress.** Structured memory (9C), the [runtime audit](AUDIT-9A.md) (9A) and the [shared runtime and headless CLI](docs/features/headless.md) (9B) are complete. Phase 9D remains planned.
 
-**SDK work.** [SDK-1, SDK-2 and SDK-3](#sdk-delivery-track) are complete for the TypeScript SDK. SDK-4 through SDK-7 are implementation-complete pending the deferred documentation pass.
+**SDK work.** [SDK-1, SDK-2 and SDK-3](#sdk-delivery-track) are complete for the TypeScript SDK. SDK-4 through SDK-8 are implementation-complete pending the deferred documentation pass.
 
 **Tracking rule** — Keep scheduled work here and unscheduled ideas in [TODO.md](TODO.md). The global checks above apply alongside each phase's verification. For Phase 9, update the slice row and its feature contracts with each completed slice.
 
@@ -996,7 +996,7 @@ Recorded 2026-12-18. This track brings Phase 13 design and implementation forwar
 | SDK-5 | Execution budgets, reliability and routing | done (docs deferred) | SDK-2, SDK-4 | 11, 12 |
 | SDK-6 | Durable workflows and persistent agents | done (docs deferred) | SDK-3, SDK-5 | 14 |
 | SDK-7 | Scheduling and event triggers | done (docs deferred) | SDK-6 | 14, 15 |
-| SDK-8 | Observability, replay, evaluation and documentation | planned | SDK-1 through SDK-7 | 9D, 13, 14 |
+| SDK-8 | Observability, replay, evaluation and documentation | done (docs deferred) | SDK-1 through SDK-7 | 9D, 13, 14 |
 
 ### Design commitments
 
@@ -1032,6 +1032,7 @@ The following inventory reconciles the reusable pieces in `ae9fe52` with the rem
 | SDK-5 | `RunBudget`, child ledgers, capability-aware route selection, guarded fallback and model fallback helpers. | Complete for code and tests. The shared ledger covers agent turns, retries, structured-output repairs, compaction summaries and subagents; deadlines cancel in-flight work, tool batches reserve atomically, and committed partial responses cannot trigger duplicate routes. Consumer documentation is deferred to the requested documentation/website pass. |
 | SDK-6 | `WorkflowEngine`, `InMemoryWorkflowStore`, `FileWorkflowStore`, task/parallel/branch/human steps, retries, background handles, cancellation and recovery. | Complete for code and tests. Durable checkpoints, restart recovery, persisted branch choices, safe/keyed retry gates, human resume and unsafe-interruption review are verified. Consumer documentation is deferred to the requested documentation/website pass. |
 | SDK-7 | Timezone-aware cron, event and manual triggers, `ScheduleEngine`, `InMemoryScheduleStore`, `FileScheduleStore`, overlap controls, missed-run policies, cancellation and delivery receipts. | Complete for code and tests. Duplicate delivery, downtime catch-up, DST transitions, queue/replace overlap, queued authorization rechecks, unattended write denial and restart recovery are verified. Consumer documentation is deferred to the requested documentation/website pass. |
+| SDK-8 | `Redactor`, `TraceRecorder`, trace stores, event replay, trace replay provider, cost attribution, evaluation datasets and regression checks. | Complete for code and tests. Live agent/tool values stay untouched; traces store named secret placeholders and never raw secrets; replay rehydrates secrets only when explicitly supplied; cost/tool attribution, failed-run capture, file persistence, score/check regressions, evaluator errors and clean installed-package execution are verified. Public examples, migration guides and consumer documentation are deferred to the final documentation/website pass. |
 
 ### Remaining milestone acceptance
 
@@ -1040,7 +1041,7 @@ SDK-4 is implementation-complete. Typed registration, lazy discovery, collision 
 SDK-5 is implementation-complete. Turn, time, token, cost, attempt and tool-call limits share one ledger across agent iterations, compaction summaries, retries, structured-output repairs and subagents. Deadline cancellation, atomic tool reservations, capability-aware selection, strict explicit overrides, guarded fallback routing and no-duplicate partial-response handling are tested. Public consumer documentation is deferred to the final documentation/website pass.
 SDK-6 is implementation-complete. `WorkflowEngine` provides persisted task checkpoints, branching, parallel branches, opt-in safe/keyed retries, background handles, cancellation, human suspension and resume, atomic file storage and restart recovery. Interrupted non-idempotent work pauses for explicit review instead of replaying silently. Public consumer documentation is deferred to the final documentation/website pass.
 SDK-7 is implementation-complete. `parseCron`, `nextCronOccurrence` and `previousCronOccurrence` evaluate five-field cron in IANA time zones, including DST gaps and repeated local times. `ScheduleEngine` supports cron, event and manual triggers, persistent schedule and receipt stores, deterministic occurrence run IDs, duplicate-delivery suppression, overlap skip/queue/replace policies, missed-run skip/run_once/catch_up policies, cancellation, one-time delivery claims and unattended write authorization. Public consumer documentation is deferred to the final documentation/website pass.
-- **SDK-8** - Publish redacted tracing, replay, cost attribution, evaluation datasets, regression checks, example applications and migration guides. Reproduce a failing run and compare two versions from a clean external project.
+SDK-8 is implementation-complete. `traceAgentRun` and `TraceRecorder` capture redacted events, model/token/cost attribution and tool durations without modifying live agent context. `Redactor` preserves named secret references as rehydratable placeholders. `replayTrace` and `createTraceReplay` replay events or recorded assistant turns offline with optional runtime secret rehydration. `runRegressionCheck` evaluates datasets with baseline and candidate versions, bounded concurrency, score/check direction controls, custom comparators and redacted error capture. The installed package consumer reproduces replay and regression checks from a clean external project. Public example applications, migration guides and consumer documentation are deferred to the final documentation/website pass.
 
 **Advanced backlog** - Evaluate coordinated multi-agent shared memory, automatic skill acquisition with review, adaptive model selection, evaluation-driven optimization and distributed worker queues after baseline evidence exists.
 

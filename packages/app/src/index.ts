@@ -32,6 +32,26 @@ export {
 	previousCronOccurrence,
 	validateTimeZone,
 } from './cron.js';
+export {
+	Redactor,
+	rehydrateSecretPlaceholders,
+} from './redaction.js';
+export {
+	TraceRecorder,
+	createTraceReplay,
+	replayTrace,
+	traceAgentRun,
+	traceMessages,
+	traceSecretRefs,
+} from './trace.js';
+export {
+	FileTraceStore,
+	InMemoryTraceStore,
+} from './trace-store.js';
+export {
+	compareEvaluationObservations,
+	runRegressionCheck,
+} from './evaluation.js';
 
 export type {
 	Session,
@@ -120,3 +140,43 @@ export type {
 	ScheduleTriggerOptions,
 	ScheduledWorkflowInput,
 } from './scheduler.js';
+
+export type { RedactionOptions } from './redaction.js';
+
+export type {
+	TraceAgentLike,
+	TraceAgentRunOptions,
+	TraceCostEstimator,
+	TraceEvent,
+	TraceModelUsage,
+	TraceReplayBundle,
+	TraceReplayOptions,
+	TraceRecorderOptions,
+	TraceRecord,
+	TraceStatus,
+	TraceToolUsage,
+	TraceUsageBase,
+	TraceUsageSummary,
+	TracedAgentRun,
+} from './trace.js';
+
+export type {
+	TraceListFilter,
+	TraceStore,
+} from './trace-store.js';
+
+export type {
+	EvaluationCase,
+	EvaluationContext,
+	EvaluationDataset,
+	EvaluationEvaluator,
+	EvaluationObservation,
+	EvaluationStatus,
+	EvaluationTarget,
+	RegressionCaseResult,
+	RegressionCheckOptions,
+	RegressionClassification,
+	RegressionComparison,
+	RegressionReport,
+	RegressionSummary,
+} from './evaluation.js';
