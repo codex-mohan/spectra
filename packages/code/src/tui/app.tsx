@@ -2,6 +2,7 @@ import { useRef, useCallback, useEffect, useMemo, useState } from 'react';
 import { useKeyboard } from '@opentui/react';
 import { useStableTerminalDimensions } from './hooks/use-stable-terminal-dimensions.js';
 import type { CliRenderer } from '@opentui/core';
+import { cacheHitLabel } from './utils/turn-usage.js';
 import { c, SPINNER } from './theme.js';
 import { ChatArea } from './components/chat-area.js';
 import { ActivityFooter } from './components/activity-footer.js';
@@ -1217,9 +1218,10 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 							spinner={SPINNER[spinnerFrame]}
 							metrics={(() => {
 								const used = contextBreakdown?.usedTokens ?? tokenUsage.input;
-								if (used <= 0) return '';
+								const hit = cacheHitLabel(meter?.total ?? lastTurn);
+								if (used <= 0) return hit;
 								const window = contextBreakdown?.contextWindow || lookupContextWindow(selectedModel || '', provider);
-								return [fmtCtx(used), window ? `(${Math.round(used / window * 100)}%)` : '', costDisplay, activeJobs > 0 ? `⚙${activeJobs}` : ''].filter(Boolean).join(' ');
+								return [fmtCtx(used), window ? `(${Math.round(used / window * 100)}%)` : '', costDisplay, activeJobs > 0 ? `⚙${activeJobs}` : '', hit].filter(Boolean).join(' ');
 							})()}
 						/>
 					</box>

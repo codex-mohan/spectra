@@ -118,6 +118,9 @@ export function toolIcon(name: string): { glyph: string; color: string } {
 
 /** Footer and transcript glyphs from the same Material Design family as the file badges. */
 const STATUS_GLYPHS = {
+	thinking: { nerd: '\u{f0335}', plain: '◇' },
+	connecting: { nerd: '\u{f0317}', plain: '↔' },
+	composing: { nerd: '\u{f03eb}', plain: '✎' },
 	folder: { nerd: '\u{f024b}', plain: '▸' },
 	branch: { nerd: '\u{f062c}', plain: '⑂' },
 	chevron: { nerd: '\u{f0142}', plain: '›' },

@@ -673,7 +673,7 @@ Return ONLY the title text, nothing else.`;
 						const e = performance.now() - start;
 						sessionState.setElapsedMsIn(runSessionId, e);
 						const ot = m.usage.output;
-						if (e > 0) sessionState.setTokPerSecIn(runSessionId, turnTotals.output / (e / 1000));
+						sessionState.setTokPerSecIn(runSessionId, meter.averageSpeed || null);
 						if (contextUsage) sessionState.set(runSessionId, { contextUsage });
 						const currentContextTokens = contextUsage
 							? contextUsage.nonMessageTokens + contextUsage.messagesTokens

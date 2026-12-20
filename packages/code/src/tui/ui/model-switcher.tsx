@@ -7,6 +7,7 @@ import { truncateMenuText } from '../utils/menu-text.js';
 import { modelStats, price, shortLimit } from '../utils/model-stats.js';
 import { useState, useEffect, useMemo } from 'react';
 import { c } from '../theme.js';
+import { ModalFrame } from './modal-frame.js';
 import { listProviders, getModelPricing, type ModelInfo } from '@mohanscodex/spectra-ai';
 import { loadConfig } from '../../services/config.js';
 import { readAll } from '../../services/auth-store.js';
@@ -182,31 +183,36 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 		return () => registerHandler(null);
 	});
 
-	const width = Math.max(1, Math.min(98, termWidth - 4));
-	const height = Math.max(1, Math.min(23, termHeight - 2, Math.max(11, groups.length + 6, models.length + 6)));
-	const narrow = width < 64;
-	const statsRows = height >= 10 ? 2 : 0;
-	const rows = Math.max(1, height - 4 - statsRows);
+	const width = Math.max(8, Math.min(98, termWidth - 4));
+	const height = Math.max(6, Math.min(25, termHeight - 2));
+	const inner = width - 4;
+	const narrow = inner < 62;
+	const title = height >= 16;
+	const footer = height >= 9;
+	const statsRows = height >= 13 ? 3 : 0;
+	// Reserve the frame's bottom margin, search and column headings even with no results.
+	const rows = height - 3 - (title ? 4 : 0) - (footer ? 2 : 0) - statsRows;
 	const providers = getCenteredWindow(groups.length, providerIndex, rows);
 	const window = getCenteredWindow(models.length, selected, rows);
 	const showProviders = !narrow || left;
 	const showModels = !narrow || !left;
-	const providerWidth = narrow ? width - 2 : Math.min(24, Math.floor(width * 0.28));
-	const modelWidth = Math.max(1, width - 2 - (narrow ? 0 : providerWidth + 1));
+	const providerWidth = narrow ? inner : Math.min(24, Math.floor(inner * 0.28));
+	const modelWidth = inner - (narrow ? 0 : providerWidth + 2);
 	const prices = modelWidth >= 49;
 	const stats = useMemo(() => current ? modelStats(current,
 		usage.filter(call => call.provider === current.provider && call.model === current.id), details) : [], [current, details, usage]);
 	return (
-		<box position="absolute" left={0} right={0} top={0} bottom={0} backgroundColor={c.bgOverlay}>
-			<box position="absolute" left={Math.floor((termWidth - width) / 2)} top={Math.floor((termHeight - height) / 2)}
-				width={width} height={height} paddingX={1} backgroundColor={c.bgCard} flexDirection="column" overflow="hidden">
-				<box height={1} flexDirection="row">
+		<ModalFrame termWidth={termWidth} termHeight={termHeight} width={width} height={height}
+			title={title ? 'Select model' : undefined}
+			footer={footer ? <text height={1} fg={c.dim}>{truncateMenuText(saveError ? 'Favorite saved in memory only' : narrow ? '← → pane  F2 stats  F3 ★  ↵ select  esc' : '← → pane   ↑ ↓ move   F2 stats   F3 favorite   ↵ select   esc close', inner)}</text> : undefined}>
+			<box paddingX={2}>
+				<box height={title ? 2 : 1} flexDirection="row">
 					<text fg={c.accent}>› </text>
 					<input placeholder="Search providers and models…" value={filter} focused textColor={c.text}
 						placeholderColor={c.dim} cursorColor={c.accent} flexGrow={1}
 						keyBindings={[{ name: 'a', ctrl: true, action: 'select-all' }]} onInput={setFilter} />
 				</box>
-				<box height={rows + 1} flexDirection="row" gap={1}>
+				<box height={rows + 1} flexDirection="row" gap={2}>
 					{showProviders && <box width={providerWidth} overflow="hidden" onMouseScroll={event => move(true, event.scroll?.direction === 'up' ? -1 : 1)}>
 						<text fg={left ? c.accent : c.dim} height={1}>Providers</text>
 						{groups.slice(providers.start, providers.end).map((list, i) => {
@@ -239,10 +245,11 @@ export function ModelSwitcher(props: ModelSwitcherProps) {
 						})}
 					</box>}
 				</box>
-				<text height={1} fg={c.border}>{'─'.repeat(Math.max(0, width - 2))}</text>
-				{statsRows > 0 && <box height={2}>{stats.map(line => <text key={line} height={1} fg={c.subtext}>{truncateMenuText(line, width - 2)}</text>)}</box>}
-				<text height={1} fg={c.dim}>{truncateMenuText(saveError ? 'Favorite saved in memory only' : narrow ? '← → pane  F2 stats  F3 ★  ↵ select  esc' : '← → pane   ↑ ↓ move   F2 stats   F3 favorite   ↵ select   esc close', width - 2)}</text>
+				{statsRows > 0 && <box height={statsRows}>
+					<text height={1} fg={c.border}>{'─'.repeat(inner)}</text>
+					{stats.map(line => <text key={line} height={1} fg={c.subtext}>{truncateMenuText(line, inner)}</text>)}
+				</box>}
 			</box>
-		</box>
+		</ModalFrame>
 	);
 }

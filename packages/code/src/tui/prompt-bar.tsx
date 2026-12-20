@@ -1,5 +1,5 @@
 import { expandPastes, pasteLabel } from './utils/overflow.js';
-import { cacheLabel, type TurnUsage } from './utils/turn-usage.js';
+import type { TurnUsage } from './utils/turn-usage.js';
 import { memo, useRef, useEffect, useState, useCallback } from 'react';
 import { SyntaxStyle } from '@opentui/core';
 import type { FileContent } from '@mohanscodex/spectra-ai';
@@ -453,7 +453,6 @@ export function renderPromptBar(props: PromptBarProps) {
 									{elapsedMs != null && <text fg={c.dim}>{(elapsedMs / 1000).toFixed(1)}s</text>}
 									<text fg="#6ABFA0">{props.estimated ? '~' : ''}↑{tokenUsage.input}</text>
 									<text fg="#D0A880">↓{tokenUsage.output}</text>
-									{cacheLabel(tokenUsage) && <text fg={c.subtext}>{cacheLabel(tokenUsage)}</text>}
 									{!!props.speed && Number(width) >= 78 && <text fg={c.dim}>{props.speed} t/s</text>}
 								</box>
 							)}

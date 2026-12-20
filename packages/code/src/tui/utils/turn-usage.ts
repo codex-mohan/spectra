@@ -13,6 +13,13 @@ export function requestUsage(usage: TurnUsage & { inputUncached?: number }, prov
 	return { input, output, cacheRead, cacheWrite };
 }
 
+export function cacheHitLabel(usage?: TurnUsage) {
+	if (!usage) return '';
+	const { input, cacheRead = 0, cacheWrite = 0 } = usage;
+	const total = input + cacheRead + cacheWrite;
+	return total ? `cache ${Math.round(100 * cacheRead / total)}%` : '';
+}
+
 export function cacheLabel(usage: TurnUsage) {
 	return [usage.cacheRead && '⟳' + usage.cacheRead, usage.cacheWrite && '↥' + usage.cacheWrite].filter(Boolean).join(' ');
 }

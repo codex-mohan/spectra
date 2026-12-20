@@ -12,8 +12,10 @@ type ActivityFooterProps = Parameters<typeof resolveFooterStatus>[0] & {
 export function ActivityFooter(props: ActivityFooterProps) {
 	const status = resolveFooterStatus(props);
 	const tool = status.busy && (props.usingTool || props.runningTools > 0);
-	const prefix = tool ? glyphFor('wrench') + ' ' + props.spinner : status.busy ? props.spinner : '•';
-	const prefixWidth = tool ? 4 : 2;
+	const icon = tool ? 'wrench' : status.text === 'Thinking' ? 'thinking'
+		: status.text === 'Connecting' ? 'connecting' : 'composing';
+	const prefix = status.busy ? glyphFor(icon) + ' ' + props.spinner : '•';
+	const prefixWidth = status.busy ? 4 : 2;
 	const layout = layoutFooter(props.width, props.metrics, props.isLoading || status.busy, status.text, status.message, prefixWidth);
 	const label = truncateFooterLabel(status.text, Math.max(0, layout.activityWidth - prefixWidth));
 	return (

@@ -161,7 +161,7 @@ Turn footers sum uncached input (↑), generated output (↓), cache reads (⟳)
 
 ## Show live turn and subagent activity
 
-`services/turn-meter.ts` consumes each run independently. The prompt shows elapsed time, usage and average output per elapsed second. A tilde marks pending estimates from prepared input and streamed deltas. Completion replaces estimates with reported usage. Child job rows update independently and exclude child calls from the parent counters. Spinner activity stays below the prompt. See `turn-usage.test.ts`.
+`services/turn-meter.ts` tracks each run independently. The prompt shows wall time, uncached input, output and generation speed. Speed averages output between streaming updates, excluding connection time, tools and gaps of 1.5 seconds or more. It appears after 500 ms of samples and hides during pauses. A tilde marks estimates until reported usage arrives. The footer shows cache reads as a percentage of confirmed input including reads and writes across the turn. Child job rows update independently and exclude child calls from parent counters. See `turn-usage.test.ts`.
 
 ## Fold large text pastes and bound tool previews
 
@@ -169,7 +169,7 @@ Pastes over 10 lines or 1,000 characters use virtual editor marks. Click Expand 
 
 ## Browse connected providers and models side by side
 
-The model switcher filters both panes and remembers selection by provider. F2 swaps detail views within two rows. F3 toggles a favorite. See the model service contract for pricing and local metrics.
+The model switcher uses the shared modal frame with a terminal-dependent size capped at 98 columns by 25 rows. Filtering and switching providers keep its dimensions stable. It remembers selection by provider. F2 swaps detail views within two rows when space permits. F3 toggles a favorite. See the model service contract for pricing and local metrics.
 
 ## Preview tool images inline on compatible terminals
 
@@ -177,7 +177,7 @@ The model switcher filters both panes and remembers selection by provider. F2 sw
 
 ## Keep the footer active through streaming and tool calls
 
-The current session’s turn meter drives the prompt, footer, spinner and interrupt hint. A superseded stream cannot clear its replacement. Thinking and composing use a single braille sequence. Tool preparation and execution add a fixed wrench with a monochrome fallback. Permission and question prompts take precedence. See `footer-status.test.ts` and `tui-input-lifecycle.test.ts`.
+The current session’s turn meter drives the prompt, footer, spinner and interrupt hint. A superseded stream cannot clear its replacement. Connecting, thinking, composing and tools pair a fixed link, lightbulb, pencil or wrench with one braille sequence. Unicode mode uses monochrome symbols. Permission and question prompts take precedence. See `footer-status.test.ts` and `tui-input-lifecycle.test.ts`.
 
 ## Interrupt pending turns immediately and stream tool progress during execution
 

@@ -4,6 +4,7 @@ import type { JobRecord } from './job-registry.js';
 
 // Runtime only. Never write a SQLite record per delta.
 export const jobMeters = new WeakMap<JobRecord, TurnMeter>();
+const STREAM_GAP_MS = 1500;
 
 export class TurnMeter {
 	readonly total = requestUsage({ input: 0, output: 0 });
@@ -14,6 +15,23 @@ export class TurnMeter {
 	private lastTick = this.started;
 	private visible = { input: 0, output: 0 };
 	private generating = false;
+	private sample?: { time: number; output: number };
+	private streamedTokens = 0;
+	private streamingMs = 0;
+
+	get averageSpeed() {
+		return this.streamingMs >= 500 ? this.streamedTokens * 1000 / this.streamingMs : 0;
+	}
+
+	// Only intervals bounded by output deltas contribute to generation speed.
+	private sampleOutput(output: number, time = performance.now()) {
+		const previous = this.sample;
+		if (previous && time - previous.time < STREAM_GAP_MS && output >= previous.output) {
+			this.streamingMs += time - previous.time;
+			this.streamedTokens += output - previous.output;
+		}
+		this.sample = { time, output };
+	}
 	private tools = new Map<string, string>();
 	private phase = 'Connecting';
 
@@ -37,6 +55,7 @@ export class TurnMeter {
 	observe(event: AgentEvent, promptEstimate = 0) {
 		if (event.type === 'message_start' && event.message.role === 'assistant') {
 			this.generating = true;
+			this.sample = undefined;
 			this.chars = 0;
 			this.partial = requestUsage({ input: promptEstimate, output: 0 });
 			this.phase = 'Thinking';
@@ -46,6 +65,9 @@ export class TurnMeter {
 			const usage = requestUsage(event.message.usage, event.message.provider);
 			if (usage.input || usage.cacheRead || usage.cacheWrite) this.partial = usage;
 			this.partial.output = usage.output || Math.ceil(this.chars / 4);
+			if ('delta' in delta && typeof delta.delta === 'string' && delta.delta && !this.runningTools) {
+				this.sampleOutput(this.partial.output);
+			}
 			this.phase = delta.type.startsWith('thinking') ? 'Thinking'
 				: delta.type.startsWith('toolcall') ? 'Preparing tool' : 'Composing';
 		} else if (event.type === 'message_end' && event.message.role === 'assistant') {
@@ -53,6 +75,7 @@ export class TurnMeter {
 			for (const key of Object.keys(usage) as (keyof typeof usage)[]) this.total[key] += usage[key];
 			this.resetPartial();
 		} else if (event.type === 'tool_execution_start') {
+			this.sample = undefined;
 			const labels: Record<string, string> = { read: 'Reading', grep: 'Searching', glob: 'Searching',
 				task: 'Delegating', shell: 'Executing command', bash: 'Executing command', edit: 'Editing', write: 'Writing' };
 			this.tools.set(event.toolCallId, labels[event.toolName] ?? 'Running tool');
@@ -64,6 +87,7 @@ export class TurnMeter {
 	}
 
 	private resetPartial() {
+		this.sample = undefined;
 		this.generating = false;
 		this.partial = requestUsage({ input: 0, output: 0 });
 		this.visible = { ...this.total };
@@ -86,6 +110,6 @@ export class TurnMeter {
 		return { ...this.visible, elapsedMs, estimated: this.generating,
 			cacheRead: this.total.cacheRead + this.partial.cacheRead,
 			cacheWrite: this.total.cacheWrite + this.partial.cacheWrite,
-			speed: elapsedMs > 0 ? Math.round(this.visible.output * 1000 / elapsedMs) : 0 };
+			speed: this.sample && now - this.sample.time < STREAM_GAP_MS ? Math.round(this.averageSpeed) : 0 };
 	}
 }
