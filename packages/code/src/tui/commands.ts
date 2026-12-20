@@ -237,6 +237,7 @@ export function buildCmdItems(opts: {
 			| { type: 'manage-providers' }
 			| { type: 'doctor'; result: any }
 			| { type: 'about' }
+			| { type: 'help'; query: string }
 			| { type: 'switch-agent' }
 			| { type: 'thinking-effort' }
 			| { type: 'toggle-mcp' }
@@ -1062,13 +1063,10 @@ export function buildCmdItems(opts: {
 		{
 			id: 'help',
 			label: 'Help',
-			desc: 'Keyboard shortcuts',
+			desc: 'Search shortcuts and slash commands',
 			cat: 'System',
 			slashName: 'help',
-			action: () => {
-				setStatus('Esc quit · Tab agents · Ctrl+P palette · Ctrl+L clear');
-				setTimeout(() => setStatus('Ready'), 4000);
-			},
+			action: ({ args }) => setDialogStep({ type: 'help', query: args.trim() }),
 		},
 		{
 			id: 'quit',

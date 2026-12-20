@@ -175,6 +175,10 @@ The model switcher uses the shared modal frame with a terminal-dependent size ca
 
 `components/chat-area.tsx` renders tool images after any tool card, including reads and replayed image-only results. OpenTUI selects Kitty or Sixel. Other terminals show metadata. The first preview opens automatically and the others start collapsed. Click the label to toggle. Previews use embedded bytes up to 16 MiB and fit within 44 columns and 10 rows. User image and file badges remain separate. See `tool-images.test.ts`.
 
+## Shortcut and command reference
+
+`/help` opens a keyboard reference in the shared modal frame. Tab switches between shortcuts and commands. Typing searches both lists, with exact command names first. Arrow keys, Page Up, Page Down and the mouse wheel move through matches. Escape closes the dialog. The reference leaves turn status alone. Slash autocomplete skips identical suggestion updates to prevent repeated renders when the command registry refreshes.
+
 ## Keep the footer active through streaming and tool calls
 
 The current session’s turn meter drives the prompt, footer and interrupt hint. A superseded stream cannot clear its replacement. The footer pulses a fixed activity glyph and highlights a moving section of its label. Thinking and composing cues rotate every eight seconds within the same phase. These cues are presentation text. The underlying activity comes from stream and tool events. Reading, searching and delegating have dedicated icons. Other tools use a wrench. Unicode mode uses monochrome symbols. Permission and question prompts take precedence. See `footer-status.test.ts` and `tui-input-lifecycle.test.ts`.

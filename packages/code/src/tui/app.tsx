@@ -30,6 +30,7 @@ import { AgentSwitcher } from './ui/agent-switcher.js';
 import { ThinkingEffortDialog } from './ui/thinking-effort-dialog.js';
 import { McpManageDialog } from './ui/mcp-manage-dialog.js';
 import { DebugDialog } from './ui/debug-dialog.js';
+import { HelpDialog } from './ui/help-dialog.js';
 import { UpdateDialog, UPDATE_COMMAND } from './ui/update-dialog.js';
 import { SessionStatsDialog } from './ui/session-stats-dialog.js';
 import { ContextUsageDialog } from './ui/context-usage-dialog.js';
@@ -948,20 +949,21 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 	useEffect(() => {
 		let cancelled = false;
 		const head = slashHead(draftText);
-		const hasArgumentInput = head !== undefined && draftText.length > head.end;
-		if (!head || !hasArgumentInput) {
-			setSlashArgItems([]);
-			return;
-		}
-		const matched = commandRegistry.resolve(head.name);
-		const completer = matched?.definition.argCompleter;
-		if (!completer) {
-			setSlashArgItems([]);
+		const completer = head && draftText.length > head.end
+			? commandRegistry.resolve(head.name)?.definition.argCompleter : undefined;
+		// Registry callbacks can change on every render. Do not publish identical
+		// suggestions and trigger another render, especially with an empty draft.
+		if (!head || !completer) {
+			setSlashArgItems(previous => previous.length ? [] : previous);
 			return;
 		}
 		const result = completer(head.arguments);
 		Promise.resolve(result).then((items) => {
-			if (!cancelled) setSlashArgItems(items.map(normalizeArgCompletion));
+			if (cancelled) return;
+			const next = items.map(normalizeArgCompletion);
+			setSlashArgItems(previous => previous.length === next.length &&
+				previous.every((item, i) => item.value === next[i].value && item.desc === next[i].desc)
+				? previous : next);
 		});
 		return () => { cancelled = true; };
 	}, [commandRegistry, draftText, normalizeArgCompletion]);
@@ -1646,6 +1648,16 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 						setPluginRevision((value) => value + 1);
 						runtimeRegistry.mark(['plugins']);
 					}}
+					registerHandler={(fn) => { dialogKeyHandler.current = fn; }}
+				/>
+			)}
+			{dialogStep?.type === 'help' && (
+				<HelpDialog
+					registry={commandRegistry}
+					query={dialogStep.query}
+					termWidth={termWidth}
+					termHeight={termHeight}
+					onClose={() => setDialogStep(null)}
 					registerHandler={(fn) => { dialogKeyHandler.current = fn; }}
 				/>
 			)}

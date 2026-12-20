@@ -41,6 +41,8 @@ Frontmatter is the only structured template input; everything else is body text.
 
 ## Outputs
 
+`/help` and the Help palette entry open a persistent, read-only reference. `/help model` starts with a search. The commands tab uses the active registry, including resolved aliases and collision suffixes. Searching never runs a command. See `tui/ui/help-dialog.tsx` and `__tests__/help.test.ts`.
+
 - `TemplateDefinition` per accepted file: `{ name, description, sourcePath, content, contextProviders, dialect }`.
 - `CommandDefinition.execute()` returns one `submit_prompt` action on success, or an array of `show_toast` actions (`variant: 'error'`) when context, rendering, or shell interpolation produces diagnostics (`template-loader.ts:225-291`).
 - The dispatcher normalizes any handler result to `CommandAction[]` and the TUI applies them in order: `submit_prompt` → `submitPrompt`, `open_dialog` → `setDialogStep`, `show_toast` → toast (`command-action-executor.ts:25-48`).
