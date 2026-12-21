@@ -221,7 +221,7 @@ describe('live tool streaming', () => {
 		expect(text).toContain('Network connection reset');
 	});
 
-	it('counts only hidden output lines, expands both command and output and keeps collapse controls at both ends', () => {
+	it('counts only hidden output lines, expands both command and output and shows one collapse control above timing', () => {
 		const command = 'Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,DriverVersion,VideoProcessor,CurrentHorizontalResolution,CurrentVerticalResolution\nforeach ($gpu in $gpus) { Write-Output $gpu.Name }';
 		const output = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join('\n');
 		const toggleExpanded = vi.fn();
@@ -271,13 +271,15 @@ describe('live tool streaming', () => {
 		const boxes = findIntrinsic(expanded, 'box').map(elementProps);
 		expect(boxes[0].backgroundColor).toBe(c.bgToolHover);
 		const controls = boxes.filter(box => typeof box.onMouseDown === 'function');
-		expect(controls.map(box => textContent(box.children as ReactNode))).toEqual(['collapse', 'collapse']);
-		for (const control of controls) (control.onMouseDown as () => void)();
-		expect(toggleExpanded).toHaveBeenCalledTimes(3);
+		expect(controls.map(box => textContent(box.children as ReactNode))).toEqual(['collapse']);
+		(controls[0].onMouseDown as () => void)();
+		expect(toggleExpanded).toHaveBeenCalledTimes(2);
 		const texts = findIntrinsic(expanded, 'text');
 		expect(texts.map(textContent)).toContain(command);
+		expect(texts.map(textContent).slice(-3)).toEqual([output, 'collapse', 'Wall: 2.14s | Timeout: 1800s']);
+		expect(elementProps(texts.at(-2)!).fg).toBe(c.accent);
 		expect(elementProps(texts.find(node => textContent(node) === output)!)).toMatchObject({
-			width: '100%', minWidth: 0, wrapMode: 'char', selectable: true,
+			fg: c.text, width: '100%', minWidth: 0, wrapMode: 'char', selectable: true,
 		});
 
 		for (const content of ['', 'done']) {

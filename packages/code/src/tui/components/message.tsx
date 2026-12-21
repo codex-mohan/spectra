@@ -1399,7 +1399,7 @@ export function renderMessageView({
 				: null;
 			const toggle = canExpand && (
 				<box height={1} onMouseDown={toggleExpanded}>
-					<text fg={c.dim} selectable={false} wrapMode="none" truncate>
+					<text fg={c.accent} selectable={false} wrapMode="none" truncate>
 						{expanded ? 'collapse' : 'expand'}
 					</text>
 				</box>
@@ -1433,7 +1433,7 @@ export function renderMessageView({
 				>
 					<box flexDirection="row" gap={1} overflow="hidden">
 						<text fg={shellColor} flexShrink={0}>{shellVisual.glyph} Bash</text>
-						<text fg={c.dim} wrapMode="none" truncate flexGrow={1} flexShrink={1} minWidth={0}>
+						<text fg={c.subtext} wrapMode="none" truncate flexGrow={1} flexShrink={1} minWidth={0}>
 							{description ? '· ' + description : ''}
 						</text>
 						{exitCode !== null && <text fg={exitColor} flexShrink={0} wrapMode="none" paddingRight={1}>{exitCode === 0 && !toolError ? '✓' : '✗'} Exit {exitCode}</text>}
@@ -1446,19 +1446,18 @@ export function renderMessageView({
 							? <text fg={c.text} wrapMode="char" flexShrink={1} minWidth={0} selectable>{expanded ? command : preview}</text>
 							: <code content={command} wrapMode="char" syntaxStyle={mdStyle} filetype="bash" streaming={!msg.toolArgumentsComplete} conceal={true} drawUnstyledText={!!msg.toolArgumentsComplete} flexShrink={1} minWidth={0} selectable />}
 					</box>
-					{expanded ? toggle : earlierLines && (
-						<text fg={c.dim} selectable={false} onMouseDown={toggleExpanded}>{earlierLines}</text>
+					{!expanded && earlierLines && (
+						<text fg={c.accent} selectable={false} onMouseDown={toggleExpanded}>{earlierLines}</text>
 					)}
 					{output ? (
-						<text fg={toolError ? c.error : c.dim} width="100%" minWidth={0} wrapMode="char" selectable>
+						<text fg={toolError ? c.error : c.text} width="100%" minWidth={0} wrapMode="char" selectable>
 							{expanded ? output : tail.text}
 						</text>
 					) : (
-						<text fg={toolError ? c.error : c.dim}>
+						<text fg={toolError ? c.error : c.subtext}>
 							{toolError ? 'Command failed with no output' : msg.streaming ? 'Running...' : 'No output'}
 						</text>
 					)}
-					{/* Sticky scrolling can move the upper control out of view. */}
 					{toggle}
 					{(wallStr || timeoutStr) && (
 						<text fg={c.subtext} wrapMode="word">
