@@ -470,23 +470,6 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 		return () => { stale = true; };
 	}, [runtimeRevision]);
 
-	useEffect(() => {
-		const handler = (selection: { getSelectedText: () => string }) => {
-			const text = selection.getSelectedText();
-			if (!text) return;
-			setTimeout(() => {
-				try {
-					clipboard.writeSync(text);
-					showToast('Copied to clipboard', 'success');
-				} catch {}
-			}, 2000);
-		};
-		renderer.on('selection', handler);
-		return () => {
-			renderer.off?.('selection', handler);
-		};
-	}, [renderer]);
-
 	// ─── Child view keyboard handler is registered after switchToChildSession/exitChildView are defined ───
 
 	// --- Hooks (order matters for ref lifecycle) ---
@@ -839,6 +822,16 @@ export function App({ renderer, autoOnboarding = false }: { renderer: CliRendere
 	shutdownRef.current = shutdown;
 	if (!exitGateRef.current) {
 		exitGateRef.current = createExitGate({
+			getSelectedText: () => renderer.getSelection()?.getSelectedText(),
+			copyText: (text) => {
+				try {
+					clipboard.writeSync(text);
+					renderer.clearSelection();
+					showToast('Copied to clipboard', 'success');
+				} catch {
+					showToast('Could not copy selection', 'error');
+				}
+			},
 			hasDraft: () => draftTextRef.current.trim().length > 0,
 			clearDraft: () => {
 				setDraftText('');

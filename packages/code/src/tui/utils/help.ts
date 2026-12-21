@@ -19,7 +19,7 @@ export const shortcuts: HelpEntry[] = [
 	['/', 'Find a command or skill', 'Start with / for commands. Type / within a prompt for skills.'],
 	['Ctrl+L', 'Clear the chat view', 'Removes the messages currently on screen.'],
 	['Ctrl+Y', 'Redo a reverted turn', 'Available after reverting messages.'],
-	['Ctrl+C', 'Clear a draft or confirm exit', 'With an empty prompt, press twice within half a second to exit.'],
+	['Ctrl+C', 'Copy selection, clear draft or exit', 'Without a selection or draft, press twice within half a second to exit.'],
 	['Ctrl+D', 'Exit Spectra', 'You can also use /exit.'],
 	['← / →', 'Model picker · switch panes', 'Use /model, then move between providers and models.'],
 	['F2', 'Model picker · toggle stats', 'Switch between model capabilities and local usage.'],

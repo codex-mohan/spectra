@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { c } from './theme.js';
 
 const TIPS = [
-	'Press {highlight}Ctrl+C{/highlight} to clear the draft; twice on an empty prompt exits',
+	'Press {highlight}Ctrl+C{/highlight} to copy highlighted text or clear the draft',
 	'Press {highlight}Tab{/highlight} to cycle between Build, Plan, Debug, and Explore agents',
 	'Press {highlight}Ctrl+P{/highlight} to open the command palette',
 	'Press {highlight}Ctrl+L{/highlight} to clear the conversation',

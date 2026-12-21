@@ -25,6 +25,8 @@ describe('ctrl+c exit gate', () => {
 		let clock = 1_000;
 		const exited: string[] = [];
 		const instance = createExitGate({
+			getSelectedText: () => undefined,
+			copyText: () => { throw new Error('Unexpected copy'); },
 			hasDraft: () => draft.trim().length > 0,
 			clearDraft: () => { draft = ''; },
 			exit: (reason) => exited.push(reason),
@@ -38,6 +40,22 @@ describe('ctrl+c exit gate', () => {
 			setDraft: (text: string) => { draft = text; },
 		};
 	}
+
+	it('copies the current highlight verbatim, preserves drafts and resets an armed exit', () => {
+		let selected = '  selected\ntext ';
+		const copied: string[] = [];
+		const g = gate({ getSelectedText: () => selected, copyText: text => copied.push(text) });
+		expect(g.instance.ctrlC()).toBe('copy');
+		expect(copied).toEqual([selected]);
+		selected = '';
+		expect(g.instance.ctrlC()).toBe('cleared');
+		selected = 'new';
+		expect(g.instance.ctrlC()).toBe('copy');
+		selected = '';
+		expect(g.instance.ctrlC()).toBe('armed');
+		expect(copied).toEqual(['  selected\ntext ', 'new']);
+		expect(g.exited).toEqual([]);
+	});
 
 	it('clears a draft without exiting', () => {
 		const g = gate();

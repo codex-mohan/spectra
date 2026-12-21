@@ -63,6 +63,7 @@ export const c = {
 	bgCard: '#141420',
 	bgThink: '#141420',
 	bgTool: '#141420',
+	bgToolHover: '#191927',
 	bgInput: '#12121A',
 	bgOverlay: '#08080E',
 	bgSelect: '#2E2E50',

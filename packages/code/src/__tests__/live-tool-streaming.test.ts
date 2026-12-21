@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Children, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { getToolStreamingDisplay } from '../tools/index.js';
 import { toolIcon } from '../tui/utils/icons.js';
+import { c } from '../tui/tokens.js';
 import { isRecord, parseToolArguments, toolResultText } from '../tui/live-tool-streaming.js';
 import { renderMessageView } from '../tui/components/message.js';
 
@@ -218,6 +219,85 @@ describe('live tool streaming', () => {
 		expect(text).toContain('Partial answer');
 		expect(text).toContain('Request failed');
 		expect(text).toContain('Network connection reset');
+	});
+
+	it('counts only hidden output lines, expands both command and output and keeps collapse controls at both ends', () => {
+		const command = 'Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM,DriverVersion,VideoProcessor,CurrentHorizontalResolution,CurrentVerticalResolution\nforeach ($gpu in $gpus) { Write-Output $gpu.Name }';
+		const output = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`).join('\n');
+		const toggleExpanded = vi.fn();
+		const onHoverChange = vi.fn();
+		const msg = {
+			id: 'bash-expand',
+			role: 'tool' as const,
+			content: output,
+			streaming: false,
+			toolName: 'bash',
+			toolCallId: 'bash-expand',
+			toolArguments: { command },
+			toolArgumentsComplete: true,
+			exitCode: 0,
+			wallTimeMs: 2140,
+			timeoutMs: 1_800_000,
+		};
+
+		const collapsed = renderMessageView({
+			msg, width: 60, expanded: false, toggleExpanded, hovered: false, onHoverChange,
+		});
+		const card = elementProps(findIntrinsic(collapsed, 'box')[0]!);
+		expect(card.backgroundColor).toBe(c.bgTool);
+		expect(card.onMouseDown).toBeUndefined();
+		(card.onMouseOver as () => void)();
+		expect(onHoverChange).toHaveBeenLastCalledWith(true);
+		(card.onMouseOut as () => void)();
+		expect(onHoverChange).toHaveBeenLastCalledWith(false);
+		const expandControl = findIntrinsic(collapsed, 'box').map(elementProps)
+			.filter((props) => typeof props.onMouseDown === 'function');
+		expect(expandControl).toHaveLength(1);
+		(expandControl[0]!.onMouseDown as () => void)();
+		expect(toggleExpanded).toHaveBeenCalledOnce();
+
+		const collapsedTexts = findIntrinsic(collapsed, 'text').map(textContent);
+		const collapsedText = collapsedTexts.join(' ');
+		expect(collapsedTexts.slice(-4)).toEqual([
+			'(10 earlier lines)', expect.stringContaining('line 20'), 'expand', 'Wall: 2.14s | Timeout: 1800s',
+		]);
+		expect(collapsedText).not.toContain('line 1\n');
+		expect(collapsedText).not.toContain('expand command');
+		const commandPreview = collapsedTexts.find(text => text.includes('Get-CimInstance'));
+		expect(commandPreview).toMatch(/\u2026$/);
+		expect(card).toMatchObject({ width: '100%', paddingX: 2, paddingY: 1, gap: 1, overflow: 'hidden' });
+
+		const expanded = renderMessageView({ msg, width: 60, expanded: true, toggleExpanded, hovered: true });
+		const boxes = findIntrinsic(expanded, 'box').map(elementProps);
+		expect(boxes[0].backgroundColor).toBe(c.bgToolHover);
+		const controls = boxes.filter(box => typeof box.onMouseDown === 'function');
+		expect(controls.map(box => textContent(box.children as ReactNode))).toEqual(['collapse', 'collapse']);
+		for (const control of controls) (control.onMouseDown as () => void)();
+		expect(toggleExpanded).toHaveBeenCalledTimes(3);
+		const texts = findIntrinsic(expanded, 'text');
+		expect(texts.map(textContent)).toContain(command);
+		expect(elementProps(texts.find(node => textContent(node) === output)!)).toMatchObject({
+			width: '100%', minWidth: 0, wrapMode: 'char', selectable: true,
+		});
+
+		for (const content of ['', 'done']) {
+			const short = renderMessageView({ msg: { ...msg, content }, width: 60, toggleExpanded });
+			expect(findIntrinsic(short, 'text').map(textContent).slice(-3)).toEqual([
+				content || 'No output', 'expand', 'Wall: 2.14s | Timeout: 1800s',
+			]);
+			expect(textContent(short)).not.toContain('earlier lines');
+			const simple = renderMessageView({ msg: { ...msg, content, toolArguments: { command: 'ls' } }, width: 60, toggleExpanded });
+			expect(findIntrinsic(simple, 'box').some(box => elementProps(box).onMouseDown)).toBe(false);
+		}
+	});
+
+	it('allows expanding a single long shell line without an earlier-line count', () => {
+		const content = 'x'.repeat(4000);
+		const msg = { id: 'wide', role: 'tool' as const, toolName: 'shell', toolArguments: { command: 'ls' }, content };
+		const preview = renderMessageView({ msg, width: 38 });
+		expect(textContent(preview)).toContain('expand');
+		expect(textContent(preview)).not.toContain('earlier lines');
+		expect(textContent(renderMessageView({ msg, width: 38, expanded: true }))).toContain(content);
 	});
 
 	it('disables unstyled preview for streaming bash commands', () => {

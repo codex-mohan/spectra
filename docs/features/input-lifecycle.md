@@ -1,6 +1,6 @@
 # Input lifecycle
 
-> One owner for Escape and the exit keys: Escape never destroys a draft, Ctrl+C clears before it exits, and every exit path runs the same shutdown.
+> One owner for Escape and the exit keys: Escape never destroys a draft, Ctrl+C copies highlighted text before handling drafts or exit, and every exit path runs the same shutdown.
 
 ## Source
 
@@ -25,9 +25,10 @@
 | `Escape` | turn streaming | aborts the turn, marks the message `interrupted`, sets status `Interrupted` |
 | `Escape` | draft non-empty, idle | no-op; the draft is preserved |
 | `Escape` | empty, idle | no-op (double-Escape action is unbound) |
-| `Ctrl+C` | draft non-empty | clears the draft and prompt bar, arms exit |
-| `Ctrl+C` | draft empty, last clear ≤ 500 ms | exits |
-| `Ctrl+C` | draft empty, no recent clear | arms exit |
+| `Ctrl+C` | highlighted text | copies the selection verbatim and resets exit confirmation |
+| `Ctrl+C` | no selection, draft non-empty | clears the draft and prompt bar, arms exit |
+| `Ctrl+C` | no selection, draft empty, last clear ≤ 500 ms | exits |
+| `Ctrl+C` | no selection, draft empty, no recent clear | arms exit |
 | `Ctrl+D` | any | exits |
 
 Menu precedence is unchanged: permission dialog, `ask`, shared dialog steps, update prompt, message controls, command palette, slash arguments, slash completion, and file completion consume the key before this layer.
@@ -35,7 +36,8 @@ Menu precedence is unchanged: permission dialog, `ask`, shared dialog steps, upd
 ## Outputs
 
 - Escape → `abortSession(sessionId)`, message/turn metadata updated to `interrupted`, status `Interrupted`.
-- Ctrl+C → `setDraftText('')`, `promptBarRef.setText('')`.
+- Ctrl+C with a selection writes to the clipboard and clears the highlight on success. A failed write shows an error and keeps the selection for retry. Dragging alone never writes to the clipboard.
+- Ctrl+C without a selection → `setDraftText('')`, `promptBarRef.setText('')`.
 - Exit → `shutdown(reason)`.
 - No files are written by keys; the draft sidecar is written only during shutdown.
 

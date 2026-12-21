@@ -1,9 +1,11 @@
 export const EXIT_CONFIRM_MS = 500;
 
 export type ExitReason = 'ctrl-c' | 'ctrl-d';
-export type ClearKeyResult = 'cleared' | 'armed' | 'exit';
+export type ClearKeyResult = 'copy' | 'cleared' | 'armed' | 'exit';
 
 export interface ExitGateDeps {
+	getSelectedText: () => string | undefined;
+	copyText: (text: string) => void;
 	hasDraft: () => boolean;
 	clearDraft: () => void;
 	exit: (reason: ExitReason) => void;
@@ -11,7 +13,7 @@ export interface ExitGateDeps {
 }
 
 /**
- * Ctrl+C clears an unsent draft and only exits when pressed twice on an empty
+ * Ctrl+C copies a selection first, otherwise clears an unsent draft and only exits when pressed twice on an empty
  * editor within {@link EXIT_CONFIRM_MS}. Ctrl+D always exits.
  */
 export function createExitGate(deps: ExitGateDeps) {
@@ -20,6 +22,12 @@ export function createExitGate(deps: ExitGateDeps) {
 
 	return {
 		ctrlC(): ClearKeyResult {
+			const selection = deps.getSelectedText();
+			if (selection) {
+				lastClearAt = 0;
+				deps.copyText(selection);
+				return 'copy';
+			}
 			const at = now();
 			if (deps.hasDraft()) {
 				deps.clearDraft();

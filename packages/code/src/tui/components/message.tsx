@@ -981,6 +981,8 @@ export function renderMessageView({
 	width = 80,
 	expanded = false,
 	toggleExpanded,
+	hovered = false,
+	onHoverChange,
 	msg,
 	showThinking = true,
 	isFirst = false,
@@ -991,6 +993,8 @@ export function renderMessageView({
 	width?: number;
 	expanded?: boolean;
 	toggleExpanded?: () => void;
+	hovered?: boolean;
+	onHoverChange?: (hovered: boolean) => void;
 	msg: ChatMessage;
 	showThinking?: boolean;
 	isFirst?: boolean;
@@ -1385,7 +1389,21 @@ export function renderMessageView({
 
 		if (tName === 'bash' || tName === 'shell') {
 			const command = String(argsObj.command || argsStr);
-			const preview = commandPreview(command, Math.max(6, bodyWidth - 12));
+			const preview = commandPreview(command.replace(/\s*\r?\n\s*/g, ' '), bodyWidth);
+			// Let table rows wrap once before clipping exceptionally long lines.
+			const tail = outputPreview(output, bodyWidth * 2, MAX_SHELL_LINES, true);
+			const commandClipped = preview !== command;
+			const canExpand = commandClipped || tail.overflow;
+			const earlierLines = tail.hidden
+				? `(${tail.hidden} earlier ${tail.hidden === 1 ? 'line' : 'lines'})`
+				: null;
+			const toggle = canExpand && (
+				<box height={1} onMouseDown={toggleExpanded}>
+					<text fg={c.dim} selectable={false} wrapMode="none" truncate>
+						{expanded ? 'collapse' : 'expand'}
+					</text>
+				</box>
+			);
 			const description = (argsObj as any)?.description;
 			const exitCode = msg.exitCode ?? null;
 			const exitColor = exitCode === 0 && !toolError ? c.success : c.error;
@@ -1399,55 +1417,53 @@ export function renderMessageView({
 			return (
 				<box
 					flexDirection="column"
-					paddingTop={1}
-					paddingBottom={1}
-					paddingLeft={2}
+					width="100%"
+					minWidth={0}
+					overflow="hidden"
+					paddingY={1}
+					paddingX={2}
 					marginTop={mt}
 					gap={1}
-					backgroundColor={c.bgTool}
+					backgroundColor={hovered ? c.bgToolHover : c.bgTool}
 					border={['left']}
 					customBorderChars={SB}
 					borderColor={shellColor}
+					onMouseOver={() => onHoverChange?.(true)}
+					onMouseOut={() => onHoverChange?.(false)}
 				>
-					<box flexDirection="row" justifyContent="space-between" alignItems="flex-start" paddingLeft={1} gap={1} overflow="hidden">
-						<box flexDirection="column" gap={1} flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
-							<box flexDirection="row" gap={1} flexShrink={1} overflow="hidden">
-								<text fg={shellColor} flexShrink={0}>{shellVisual.glyph} Bash</text>
-								{description ? (
-									<text fg={c.dim} wrapMode="none" truncate flexShrink={1}>· {description}</text>
-								) : null}
-							</box>
-							<box flexDirection="row" gap={0} flexShrink={1} overflow="hidden">
-								<text fg={shellColor} flexShrink={0}>$ </text>
-								{preview !== command && !expanded
-									? <text fg={c.text} wrapMode="char" maxHeight={2} flexShrink={1}>{preview}</text>
-									: <code content={command} wrapMode="char" syntaxStyle={mdStyle} filetype="bash" streaming={!msg.toolArgumentsComplete} conceal={true} drawUnstyledText={!!msg.toolArgumentsComplete || expanded} flexShrink={1} />}
-							</box>
-							{preview !== command && <box height={1} onMouseDown={toggleExpanded}>
-								<text fg={c.dim}>{expanded ? 'collapse command' : 'expand command'}</text>
-							</box>}
-						</box>
+					<box flexDirection="row" gap={1} overflow="hidden">
+						<text fg={shellColor} flexShrink={0}>{shellVisual.glyph} Bash</text>
+						<text fg={c.dim} wrapMode="none" truncate flexGrow={1} flexShrink={1} minWidth={0}>
+							{description ? '· ' + description : ''}
+						</text>
 						{exitCode !== null && <text fg={exitColor} flexShrink={0} wrapMode="none" paddingRight={1}>{exitCode === 0 && !toolError ? '✓' : '✗'} Exit {exitCode}</text>}
 						{exitCode === null && toolError && <text fg={c.error} flexShrink={0} wrapMode="none" paddingRight={1}>✗ Failed</text>}
 						{exitCode === null && !toolError && msg.streaming && <ToolSpinner color={shellColor} />}
 					</box>
-					<box paddingLeft={2}>
-						{output ? (
-							<TruncatedContent width={bodyWidth} text={output} tail maxLines={MAX_SHELL_LINES} color={toolError ? c.error : undefined} />
-						) : (
-							<text fg={toolError ? c.error : c.dim}>
-								{toolError ? 'Command failed with no output' : msg.streaming ? 'Running...' : 'No output'}
-							</text>
-						)}
+					<box flexDirection="row" maxHeight={expanded ? undefined : 2} overflow="hidden">
+						<text fg={shellColor} flexShrink={0}>$ </text>
+						{commandClipped
+							? <text fg={c.text} wrapMode="char" flexShrink={1} minWidth={0} selectable>{expanded ? command : preview}</text>
+							: <code content={command} wrapMode="char" syntaxStyle={mdStyle} filetype="bash" streaming={!msg.toolArgumentsComplete} conceal={true} drawUnstyledText={!!msg.toolArgumentsComplete} flexShrink={1} minWidth={0} selectable />}
 					</box>
+					{expanded ? toggle : earlierLines && (
+						<text fg={c.dim} selectable={false} onMouseDown={toggleExpanded}>{earlierLines}</text>
+					)}
+					{output ? (
+						<text fg={toolError ? c.error : c.dim} width="100%" minWidth={0} wrapMode="char" selectable>
+							{expanded ? output : tail.text}
+						</text>
+					) : (
+						<text fg={toolError ? c.error : c.dim}>
+							{toolError ? 'Command failed with no output' : msg.streaming ? 'Running...' : 'No output'}
+						</text>
+					)}
+					{/* Sticky scrolling can move the upper control out of view. */}
+					{toggle}
 					{(wallStr || timeoutStr) && (
-						<box flexDirection="row" gap={1} paddingLeft={1}>
-							<text fg={c.dim}>[</text>
-							{wallStr && <text fg={c.subtext}>Wall: {wallStr}</text>}
-							{wallStr && timeoutStr && <text fg={c.dim}> | </text>}
-							{timeoutStr && <text fg={c.subtext}>Timeout: {timeoutStr}</text>}
-							<text fg={c.dim}>]</text>
-						</box>
+						<text fg={c.subtext} wrapMode="word">
+							{[wallStr && 'Wall: ' + wallStr, timeoutStr && 'Timeout: ' + timeoutStr].filter(Boolean).join(' | ')}
+						</text>
 					)}
 				</box>
 			);
@@ -1663,5 +1679,12 @@ export function renderMessageView({
 /** Memoized so streaming deltas only re-render the message that changed. */
 export const MessageView = memo(function MessageView(props: Parameters<typeof renderMessageView>[0]) {
 	const [expanded, setExpanded] = useState(false);
-	return renderMessageView({ ...props, expanded, toggleExpanded: () => setExpanded(value => !value) });
+	const [hovered, setHovered] = useState(false);
+	return renderMessageView({
+		...props,
+		expanded,
+		toggleExpanded: () => setExpanded(value => !value),
+		hovered,
+		onHoverChange: setHovered,
+	});
 });

@@ -235,7 +235,9 @@ export function useAppKeyboard(deps: UseAppKeyboardDeps) {
 				return;
 			}
 		}
-		if (key.ctrl && key.name === 'c') {
+		if (key.ctrl && !key.shift && !key.meta && !key.super && key.name === 'c') {
+			key.preventDefault();
+			key.stopPropagation();
 			onCtrlC?.();
 			return;
 		}
