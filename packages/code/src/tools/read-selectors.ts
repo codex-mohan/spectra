@@ -72,6 +72,9 @@ export function splitReadTarget(input: string): SplitReadTarget {
 	if (!split) return { target: input };
 	if (!match) return split;
 	const scheme = match[1].toLowerCase();
+	// A numeric authority suffix is a port, not a line selector.
+	if ((scheme === 'http' || scheme === 'https') && /^\d+$/.test(input.slice(split.target.length + 1)) &&
+		!/[/?#]/.test(split.target.slice(match[0].length))) return { target: input };
 	if (scheme === 'ssh') {
 		const authorityEnd = input.indexOf('/', match[0].length);
 		if (authorityEnd === -1 || split.target.length < authorityEnd) return { target: input };

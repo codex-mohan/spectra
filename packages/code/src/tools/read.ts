@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { Skill } from '@mohanscodex/spectra-agent';
 import { ArtifactStore, createInternalUrlRouter, internalScheme, type InternalResource, type InternalUrlRouter, type NamedResource } from '../internal-urls/index.js';
 import type { SessionStore } from '../services/session-store.js';
+import { readHttp } from './web-fetch.js';
 import type { SsrfGuard } from '../security/ssrf-guard.js';
 import { readArchiveMember, parseArchivePath } from './archive-reader.js';
 import { convertDocument, isConvertibleDocument } from './document-reader.js';
@@ -94,20 +95,6 @@ async function readPath(target: string, cwd: string): Promise<InternalResource> 
 	return { url: resolved, content, contentType, size: stat.size, sourcePath: resolved, immutable: false };
 }
 
-async function readHttp(target: string, guard: SsrfGuard | undefined, signal?: AbortSignal): Promise<InternalResource> {
-	const safety = guard?.check(target);
-	if (safety && !safety.ok) throw new Error(safety.reason);
-	const response = await fetch(target, { signal, redirect: guard?.followRedirects ? 'follow' : 'error' });
-	if (!response.ok) throw new Error(`HTTP read failed: ${response.status} ${response.statusText}`);
-	const declaredSize = Number(response.headers.get('content-length') ?? 0);
-	if (declaredSize > MAX_READ_BYTES) throw new Error(`HTTP resource exceeds the ${MAX_READ_BYTES / 1024 / 1024} MiB read limit`);
-	const content = await response.text();
-	if (Buffer.byteLength(content) > MAX_READ_BYTES) throw new Error(`HTTP resource exceeds the ${MAX_READ_BYTES / 1024 / 1024} MiB read limit`);
-	const mime = response.headers.get('content-type')?.split(';')[0].trim();
-	const contentType = mime === 'application/json' ? 'application/json' as const : mime === 'text/markdown' ? 'text/markdown' as const : 'text/plain' as const;
-	return { url: response.url || target, content, contentType, size: Buffer.byteLength(content), immutable: true };
-}
-
 function result(content: ToolResult['content'], isError = false): ToolResult {
 	return { content, isError };
 }
@@ -122,15 +109,18 @@ export function createReadTool(options: ReadToolOptions = {}): SpectraTool {
 		capabilities: { reads: true, writes: false },
 		description: `Read files, directories, documents, images, archives, SQLite data, HTTP(S) URLs, or internal resources through one interface.
 Internal schemes: ${router.listSchemes().map((scheme) => `${scheme}://`).join(', ')}.
+Use skills:// for all skill summaries, skills://?q=topic to search, skill://name for instructions (?args=... for arguments), or skill://name/path for supporting files.
+HTTP(S) returns Markdown or formatted JSON where applicable. Append :raw for original text.
 Read archive members with archive.ext:member/path. Read SQLite tables with database.sqlite:table, rows with database.sqlite:table:key, and read-only SQL with ?q=SELECT....
 Append :N, :N-M, :N+K, :N-, :raw, or :conflicts to select content. Large unselected output becomes artifact://<id>; read the relevant artifact range instead of repeating work.
 Source files may return a structural summary with an explicit re-read selector. Mutable text files include [path#TAG] anchors for the hashline edit tool.`,
 		parameters: z.object({
 			path: z.string().describe('File path, archive member, SQLite selector, HTTP(S) URL, or internal resource URI with an optional selector'),
+			maxLength: z.number().int().min(1).optional().describe('Maximum HTTP response characters'),
 			offset: z.number().int().min(1).optional().describe('Starting line number, 1-indexed'),
 			limit: z.number().int().min(1).optional().describe('Maximum number of lines'),
 		}),
-		execute: async ({ path: input, offset, limit }, toolContext) => {
+		execute: async ({ path: input, offset, limit, maxLength }, toolContext) => {
 			try {
 				const split = splitReadTarget(input);
 				const scheme = internalScheme(split.target);
@@ -153,7 +143,7 @@ Source files may return a structural summary with an explicit re-read selector. 
 						split.selector = split.opaqueFallback.selector;
 					}
 				} else if (/^https?:\/\//i.test(split.target)) {
-					resource = await readHttp(split.target, options.ssrfGuard, toolContext.signal);
+					resource = await readHttp(split.target, options.ssrfGuard, toolContext.signal, split.selector?.kind === 'raw', maxLength);
 				} else if (scheme) {
 					throw new Error(`Unsupported resource protocol: ${scheme}://\nSupported: ${router.listSchemes().map((item) => `${item}://`).join(', ')}`);
 				} else if (archive) {

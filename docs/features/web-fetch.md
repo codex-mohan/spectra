@@ -1,10 +1,10 @@
 # Web fetch
 
-> Fetches one HTTP(S) URL and returns its body as text, invoked by the agent as `web_fetch`.
+> Fetches one HTTP(S) URL and returns its body as text, invoked through `read({ path: url })`.
 
 ## Source
 
-- Entry: `packages/code/src/tools/web-fetch.ts` — `createWebFetchTool(guard)`, URL validation, content-type dispatch, HTML-to-markdown conversion, character limit.
+- Entry: `packages/code/src/tools/web-fetch.ts` — `readHttp`, URL validation, content-type dispatch, HTML-to-markdown conversion, character limit.
 - Egress: `packages/code/src/tools/network.ts` — `safeFetch()` owns redirects, SSRF checks, timeout, and the byte cap.
 - Registration: `packages/code/src/tools/index.ts` — `createBuiltinTools` builds the tool with the security manager's `SsrfGuard`.
 - Collaborators:
@@ -13,9 +13,9 @@
 
 ## Registration / gating
 
-- Registered by `createBuiltinTools`; present in `builtinTools` and in `createAllToolsWithSecurity`.
+- Only `read` is registered. The library retains `createWebFetchTool` for existing callers.
 - Enabled by: always; no config key disables it.
-- Permission: `web_fetch`, pattern = hostname (the security wrapper). `capabilities: { reads: false, writes: false }`.
+- HTTP reads require both read and `web_fetch` network permission for the hostname.
 - URL validation runs in the wrapper before the permission check, so a malformed URL returns `Invalid URL` without prompting.
 - SSRF is checked by `safeFetch` for every fetch, including construction paths without a `SecurityManager` (which use a default `SsrfGuard`).
 
@@ -23,13 +23,13 @@
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `url` | `string` | yes | Absolute HTTP(S) URL. |
-| `maxLength` | `number` | no | Character cap on the returned body; defaults to 10,000. |
+| `path` | `string` | yes | Absolute HTTP(S) URL. Append `:raw` to skip conversion. |
+| `maxLength` | `number` | no | Character cap on the returned body; the legacy library tool defaults to 10,000. |
 
 ## Outputs
 
 - One text block with the converted body, or an error text block with `isError: true`.
-- No details object, no events, no files.
+- Large reads follow the read tool’s artifact policy.
 - HTML → rough markdown: headings, list items, paragraphs, line breaks, six named/numeric entities; `<script>`, `<style>`, `<nav>`, `<footer>` removed.
 - `application/json` is parsed and re-serialized with two-space indentation; other content types return raw text.
 - When the body exceeds `maxLength`, it is cut and `\n...(truncated)` is appended. A body truncated by the 2 MiB byte cap is marked `...(response truncated)`.
@@ -39,7 +39,7 @@
 1. `new URL(url)`; malformed input returns `Invalid URL: <url>`.
 2. `safeFetch(url, guard, { timeoutMs: 15000, maxBytes: 2 MiB })`:
    - parse and SSRF-check each hop,
-   - follow up to 5 redirects with a fresh check per hop,
+   - when enabled, follow up to 5 redirects with a fresh check per hop,
    - stream at most 2 MiB,
    - apply a 15 s timeout.
 3. `safeFetch` failure returns its message verbatim (`SSRF guard: …`, `Request timed out after 15s.`, `Fetch failed: …`, `Too many redirects`).
@@ -49,7 +49,7 @@
 
 ## State / persistence
 
-- Stateless. No caching, cookies, or response files.
+- No HTTP cache or cookies.
 
 ## Security
 
@@ -73,7 +73,7 @@
 
 ## Limitations
 
-- The tool description mentions PDFs and images, but only HTML, JSON, and text are converted; other bodies are returned as raw decoded text.
+- Only HTML, JSON, and text are converted; other bodies are returned as raw decoded text.
 - HTML conversion is regex-based: tables, nested lists, code blocks, links, and images are not preserved.
 - The byte cap can truncate a response before `maxLength` applies.
 - No cookies, authentication, custom headers, robots.txt handling, or caching.
@@ -83,7 +83,7 @@
 
 - `packages/code/src/__tests__/permissions.test.ts` — malformed URL is rejected without a permission request.
 - `packages/code/src/__tests__/web-search.test.ts` — `safeFetch` re-checks SSRF on a redirect target and caps an oversized body.
-- No live-network test; fetch is mocked.
+- `packages/code/src/__tests__/unified-read.test.ts` covers conversion, raw text, HTTP limits, redirect checks and network approval with a mocked fetch.
 
 ## Related
 

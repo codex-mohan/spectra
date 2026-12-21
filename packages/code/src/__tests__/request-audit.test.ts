@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { Agent, createFindSkillsTool, createSkillTool } from '@mohanscodex/spectra-agent';
+import { Agent } from '@mohanscodex/spectra-agent';
 import { AssistantMessageEventStream, registerProvider, type Context, type AssistantMessage } from '@mohanscodex/spectra-ai';
 import { createMcpAgentTool } from '../tools/mcp-tool.js';
 import { lowerAnthropicContextMessages, toAnthropicMessage } from '../../../ai/src/providers/anthropic.js';
@@ -65,7 +65,7 @@ for (const surface of ['tui', 'acp', 'child'] as const) {
 			const { tools, systemPrompt, baseSystemPrompt } = prepareInstructions(composed, allowed, window, provider, role.prompt);
 			expect(tools.map(t => t.name)).toEqual(allowed.map(t => t.name));
 			if (surface === 'tui') {
-				expect(tools).toHaveLength(24);
+				expect(tools).toHaveLength(23);
 				expect(systemPrompt).toContain('Use ask only');
 				if (window > 8192) expect(systemPrompt).toContain('## Code Style');
 			}
@@ -163,13 +163,12 @@ it('isolates optional extensions and disabled memory from the base request', asy
 	vi.stubEnv('SPECTRA_CONFIG', JSON.stringify({ memory: { enabled: false } }));
 	const mode = buildContextMessages(roles.build.prompt, { cwd, config: { enabled: false } });
 	expect(mode).toHaveLength(1);
-	const skills = new Map();
 	const mcp = createMcpAgentTool('fixture', {
 		name: 'lookup', description: 'Find a fixture.',
 		inputSchema: { type: 'object', properties: { items: { type: 'array', items: { type: 'integer' } } } },
 	});
 	const extension = { name: 'fixture_plugin', description: 'Inspect fixture.', parameters: { type: 'object', properties: {} } };
-	const extras = [createFindSkillsTool(skills), createSkillTool(skills), mcp, extension];
+	const extras = [mcp, extension];
 	const costs = extras.map(tool => estimatePreparedTools([tool], 'openai').tokens);
 	expect(costs.every(n => n > 0)).toBe(true);
 	if (process.env.SPECTRA_AUDIT_REPORT === '1') console.log('Extension estimates', costs);
@@ -188,7 +187,7 @@ it('prepares all built-in schemas and each declared action without executing sid
 	const examples: Record<string, Record<string, unknown>> = {
 		bash: { command: 'echo fixture' }, read: { path: 'fixture' }, write: { path: 'fixture', content: 'text' },
 		edit: { path: 'fixture', oldString: 'old', newString: 'new' }, grep: { pattern: 'fixture' }, glob: { pattern: '*.ts' },
-		web_fetch: { url: 'https://example.invalid' }, web_search: { query: 'fixture' },
+		web_search: { query: 'fixture' },
 		lsp: { file: 'fixture.ts' }, memory: { target: 'project' },
 		propose_skill: { name: 'fixture', description: 'Fixture example', whenToUse: 'Fixture example',
 			content: 'fixture '.repeat(20), evidence: ['fixture one', 'fixture two'], existingSkillId: 'fixture' },

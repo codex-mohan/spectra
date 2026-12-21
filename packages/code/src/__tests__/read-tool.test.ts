@@ -30,10 +30,11 @@ describe('unified read tool', () => {
 			properties: {
 				offset: { type: 'integer', minimum: 1 },
 				limit: { type: 'integer', minimum: 1 },
+				maxLength: { type: 'integer', minimum: 1 },
 			},
 		});
 		expect(JSON.stringify(schema)).not.toContain('exclusiveMinimum');
-		for (const field of ['offset', 'limit']) {
+		for (const field of ['offset', 'limit', 'maxLength']) {
 			for (const value of [0, -1, 1.5, true]) {
 				expect(tool.parameters.safeParse({ path: 'sample.txt', [field]: value }).success).toBe(false);
 			}

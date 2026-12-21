@@ -7,6 +7,8 @@ import type { Message } from '@mohanscodex/spectra-ai';
 import { jobRegistry } from '../services/job-registry.js';
 import { loadContext } from '../services/context.js';
 import { checkedMemoryPath, memoryTargets, isProjectMemory, type MemoryTarget } from '../services/memory.js';
+import { buildIndex, loadSkillContent, matchSkills, type Skill, type SkillIndex } from '@mohanscodex/spectra-agent';
+import { getEvolvingSkillId, incrementUseCount } from '../services/skill-store.js';
 import { loadAllSkills } from '../services/skill-catalog.js';
 import { ArtifactStore } from './artifact-store.js';
 import { readFilesystemResource, resolveContainedPath } from './filesystem-resource.js';
@@ -29,30 +31,61 @@ function formatMessage(message: Message): unknown {
 	return message;
 }
 
+function skillSummary(skill: Skill): string {
+	const text = (skill.description?.trim() || skill.whenToUse?.trim() || 'No description').replace(/\s+/g, ' ');
+	const chars = Array.from(text);
+	return chars.length <= 120 ? text : chars.slice(0, 119).join('') + '\u2026';
+}
+
+const skillIndexes = new WeakMap<ReadonlyMap<string, Skill>, SkillIndex>();
+
+function listSkills(skills: ReadonlyMap<string, Skill>, query: string): string {
+	if (!skills.size) return 'No skills available.';
+	const entries = [...skills.values()];
+	const format = (skill: Skill) => skill.name + ' \u2014 ' + skillSummary(skill);
+	if (query) {
+		let index = skillIndexes.get(skills);
+		if (!index) {
+			index = buildIndex(entries);
+			skillIndexes.set(skills, index);
+		}
+		const matches = matchSkills(query, index, { topK: 10, threshold: 0.03 });
+		if (matches.length) return matches.map(match => format(match.skill)).join('\n');
+	}
+	const heading = query ? 'No matching skills. Showing all skills.\n' : '';
+	return heading + entries.sort((a, b) => a.name.localeCompare(b.name)).map(format).join('\n');
+}
+
 export class SkillProtocolHandler implements ProtocolHandler {
-	readonly scheme = 'skill';
 	readonly immutable = true;
+
+	constructor(readonly scheme: 'skill' | 'skills' = 'skill') {}
 
 	async resolve(url: InternalUrl, context: ResolveContext): Promise<InternalResource> {
 		const name = resourceName(url);
-		const skills = context.skills ?? await loadAllSkills();
+		const skills = context.skills ?? await loadAllSkills(context.cwd);
 		if (!name) {
-			const content = [...skills.values()]
-				.sort((left, right) => left.name.localeCompare(right.name))
-				.map((skill) => `${skill.name}${skill.description ? ` — ${skill.description}` : ''}`)
-				.join('\n');
+			const content = listSkills(skills, url.searchParams.get('q')?.trim() ?? '');
 			return { ...textResource(url.href, content), isDirectory: true };
 		}
+		if (this.scheme === 'skills') throw new Error('Use skill://<name> to read a skill.');
 		const skill = skills.get(name) ?? [...skills.values()].find((candidate) => candidate.name === name);
 		if (!skill) throw new Error(`Unknown skill: ${name}\nAvailable: ${[...skills.keys()].sort().join(', ') || 'none'}`);
 		const child = resourcePath(url);
-		if (!child) return { ...textResource(url.href, skill.content, 'text/markdown'), sourcePath: path.join(skill.location, 'SKILL.md') };
+		if (!child) {
+			const instructions = await loadSkillContent(skill, url.searchParams.get('args') ?? '');
+			const files = skill.files.map(file => 'skill://' + name + '/' + file.split(/[\\/]/).map(encodeURIComponent).join('/'));
+			const content = files.length ? instructions + '\n\nSupporting files:\n' + files.join('\n') : instructions;
+			const id = getEvolvingSkillId(skill);
+			if (id) void incrementUseCount(id).catch(() => {});
+			return { ...textResource(url.href, content, 'text/markdown'), sourcePath: path.join(skill.location, 'SKILL.md') };
+		}
 		return readFilesystemResource(url.href, resolveContainedPath(skill.location, child), true);
 	}
 
 	async complete(_query: string, context: ResolveContext): Promise<UrlCompletion[]> {
-		const skills = context.skills ?? await loadAllSkills();
-		return [...skills.values()].map((skill) => ({ value: skill.name, description: skill.description }));
+		const skills = context.skills ?? await loadAllSkills(context.cwd);
+		return [...skills.values()].map((skill) => ({ value: skill.name, description: skillSummary(skill) }));
 	}
 }
 

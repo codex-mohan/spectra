@@ -27,6 +27,7 @@
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `path` | `string` | yes | File, directory, `archive.ext:member`, `db.sqlite:table[:key]`, `http(s)://` URL, or internal-scheme URI, optionally with a trailing selector. |
+| `maxLength` | positive integer | no | HTTP body character limit after conversion. |
 | `offset` | `number` (>=1) | no | First line to show when no selector is present. |
 | `limit` | `number` (>=1) | no | Maximum lines when no selector is present. |
 
@@ -44,6 +45,12 @@ Selector grammar (appended to `path`, case-insensitive):
 
 Each line number also accepts an `L` prefix (`:L10-L20`). Selector splitting is guarded so an `ssh://` authority or port is not consumed as a selector, and an `mcp://` target keeps the split as an opaque fallback (`read-selectors.ts:68-82`).
 
+### URL and skill reads
+
+- `skills://` lists compact summaries. `skills://?q=topic` ranks matches.
+- `skill://name?args=value` loads instructions. `skill://name/path` opens a supporting file. See [Skills](skills.md).
+- HTTP(S) URLs return converted Markdown, formatted JSON or text. Use `:raw` for original text or a line selector for converted content. See [Web fetch](web-fetch.md).
+
 ## Outputs
 
 - Tool result: one text block shaped as `[path#TAG]\n[url | contentType | mutable|immutable | directory]\n<numbered lines>`. The tag line is omitted when no snapshot was recorded. The structural-summary path returns `[path#TAG]` plus the annotated summary and omits the details line.
@@ -60,7 +67,7 @@ Each line number also accepts an `L` prefix (`:L10-L20`). Selector splitting is 
 1. `splitReadTarget` separates the trailing selector from the target.
 2. Dispatch order: internal scheme (when the router handles it) → `http(s)` → unknown scheme error → archive member → SQLite → local image → local path (`read.ts:123-176`).
 3. Local paths are resolved against `cwd`; a directory is listed, a non-regular file is rejected, a file over 16 MiB is rejected, convertible documents are converted, everything else is read as UTF-8.
-4. HTTP reads apply the SSRF guard, redirect policy, `content-length` and body size limits, and derive content type from the response header.
+4. HTTP reads use `safeFetch` with a 15-second timeout and 2 MiB streaming cap.
 5. With no selector and a mutable local file of at least 300 lines, `summarizeSource` may elide statement bodies and return a structural summary instead of full text.
 6. With no selection and more than 240,000 characters, content spills to `artifact://`.
 7. `selectedLines` materializes ranges (or `offset`/`limit`) and numbers them; `seenLines` collects every displayed line.
@@ -75,7 +82,7 @@ Each line number also accepts an `L` prefix (`:L10-L20`). Selector splitting is 
 
 ## Security
 
-- HTTP reads go through `SsrfGuard` when one is injected; redirects are refused unless the guard enables them.
+- HTTP reads go through `SsrfGuard` on every hop; redirects are refused unless the guard enables them.
 - When built through `createAllToolsWithSecurity`, read results are wrapped by `wrapExecute`, so path safety, external-directory permission, and read tracking apply before the tool runs. Unwrapped construction paths (`createAllToolsWithMcp`, `createAllToolsWithExtensions`) skip those checks.
 - Archive member paths reject `..` traversal; SQLite opens read-only and rejects writes, multiple statements, and unsafe PRAGMAs.
 - Document conversion and archive extraction happen in-process with no sandboxing.
@@ -86,7 +93,7 @@ Each line number also accepts an `L` prefix (`:L10-L20`). Selector splitting is 
 | --- | --- |
 | Missing file | `File not found: <resolved>` |
 | Path is not a regular file | `Not a regular file: <resolved>` |
-| File/HTTP body over 16 MiB | `File exceeds the 16 MiB read limit: …` / `HTTP resource exceeds the 16 MiB read limit` |
+| File over 16 MiB | `File exceeds the 16 MiB read limit: …` |
 | Malformed selector | `Invalid read selector: <value>` |
 | Descending range | `Invalid descending read selector: <value>` |
 | Unknown internal scheme | `Unsupported resource protocol: <scheme>://` |

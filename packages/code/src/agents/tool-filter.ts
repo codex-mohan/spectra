@@ -1,4 +1,5 @@
 import type { AgentTool } from '@mohanscodex/spectra-agent';
+import { splitReadTarget } from '../tools/read-selectors.js';
 import type { AgentDefinition } from './types.js';
 
 /** Map Claude TitleCase / aliases onto Spectra tool names. */
@@ -68,6 +69,31 @@ function restrictActions(tool: AgentTool, choices: string[]): AgentTool {
 	};
 }
 
+// Keep legacy role restrictions scoped to the resource they previously controlled.
+const readCapabilities = ['read', 'web_fetch', 'skill', 'find_skills'];
+
+function readCapability(path: string): string {
+	if (/^https?:\/\//i.test(path)) return 'web_fetch';
+	if (/^skills:\/\//i.test(path)) return 'find_skills';
+	if (/^skill:\/\//i.test(path)) {
+		return /^skill:\/\/(?:[/?#]|$)/i.test(splitReadTarget(path).target) ? 'find_skills' : 'skill';
+	}
+	return 'read';
+}
+
+function restrictRead(tool: AgentTool, permitted: (name: string) => boolean): AgentTool {
+	return {
+		...tool,
+		execute: async (...args) => {
+			const capability = readCapability(String(args[1].path));
+			if (!permitted(capability)) {
+				return { isError: true, denied: true, content: [{ type: 'text', text: 'Resource denied by role: ' + capability }] };
+			}
+			return tool.execute(...args);
+		},
+	};
+}
+
 export function filterToolsByDefinition(allTools: AgentTool[], def: AgentDefinition | undefined): AgentTool[] {
 	if (!def) return allTools;
 	const role = def.name.toLowerCase();
@@ -75,10 +101,15 @@ export function filterToolsByDefinition(allTools: AgentTool[], def: AgentDefinit
 	const restricted = ['plan', 'explore', 'debug'].includes(role);
 	const deny = new Set((def.disallowedTools ?? []).map(normalizeToolName));
 	const allow = def.tools && new Set(def.tools.map(normalizeToolName));
+	const permitted = (name: string) => !deny.has(name) && (!allow || allow.has(name));
 	const result: AgentTool[] = [];
 	for (const tool of allTools) {
 		const name = normalizeToolName(tool.name);
-		if (deny.has(name) || (allow && !allow.has(name))) continue;
+		if (name === 'read' && !deny.has('read') && !readCapabilities.every(permitted)) {
+			if (readCapabilities.some(permitted)) result.push(restrictRead(tool, permitted));
+			continue;
+		}
+		if (!permitted(name)) continue;
 		if (!restricted || safe.has(tool.name) || (role === 'debug' && tool.name === 'bash')) result.push(tool);
 		else if (Object.hasOwn(queries, tool.name)) result.push(restrictActions(tool, queries[tool.name]));
 	}

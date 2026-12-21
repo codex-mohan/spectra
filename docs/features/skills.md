@@ -1,36 +1,36 @@
 # Skills
 
-> Skills are `SKILL.md` procedure packages discovered from Spectra, Claude, and Agents directories, exposed to the model through `find_skills`/`skill`, and extended at runtime by user-approved evolving skills under `~/.spectra/skills`.
+> Skills are `SKILL.md` procedures. Discover and load them through `read`. User-approved evolving skills live under `~/.spectra/skills`.
 
 ## Source
 
 - Format and discovery: `packages/agent/src/skill.ts` — `SkillMetadata` (line 4), `readSkillFile` (line 45), `parseSkillFrontmatter` (line 102), tag extraction (line 164), TF-IDF index (`buildIndex` line 270, `matchSkills` line 308), `discoverSkills` (line 363), catalog formatting (lines 426-445), `substituteVariables` (line 447), `loadSkillContent` (line 459).
-- Tools: `packages/agent/src/tool/skill.ts` — `createSkillTool` (line 5), `createFindSkillsTool` (line 53).
+- Resource handler: `packages/code/src/internal-urls/core-protocols.ts` (`SkillProtocolHandler`). The standalone agent SDK still exports its independent skill tools.
 - Catalog merge: `packages/code/src/services/skill-catalog.ts` — `loadAllSkills` (line 12), `invalidateSkillCatalog` (line 31).
 - Evolving store: `packages/code/src/services/skill-store.ts` — `isValidSkillId` (line 43), `normalizeSkillId` (line 47), `getEvolvingSkillId` (line 59), `saveEvolvingSkill` (line 79), `loadEvolvingSkill` (line 90), `loadAllEvolvingSkills` (line 107), `incrementUseCount` (line 136), `evolveSkill` (line 145), `forkSkill` (line 163).
 - Proposals: `packages/code/src/services/pending-skills.ts` (in-memory queue), `packages/code/src/tools/propose-skill.ts` (`propose_skill`, line 25).
 - UI: `packages/code/src/tui/ui/skills-dialog.tsx`; entry command `packages/code/src/tui/commands.ts:826-859`.
-- Tool registration: `packages/code/src/tools/index.ts` — `proposeSkillTool` in `createBuiltinTools` (line 47), `discoverAndCreateSkillTools` (line 316).
+- Tool registration: `packages/code/src/tools/index.ts` — `createBuiltinTools` registers `read` and `propose_skill`.
 
 ## Registration / gating
 
 - `propose_skill` is a builtin tool for every agent, and is exempt from permission checks (`tools/index.ts:62`, `SKIP_PERMISSION_CHECK`).
-- `find_skills` and `skill` are added only when the merged catalog is non-empty (`tools/index.ts:323-337`); `use-agent.ts:130-136` calls `discoverAndCreateSkillTools` and swallows discovery failures.
+- The read router resolves the workspace catalog lazily for both `skills://` and the legacy `skill://` root.
 - Agents can deny tools: `debug`, `explore`, `plan`, and the hidden `title` agent list `propose_skill` in `disallowedTools` (`packages/code/src/agents/definitions/`).
-- When skills exist, a one-sentence hint is appended to the system prompt telling the model to use `find_skills` then `skill` (`use-agent.ts:151-154`, `490-493`). The catalog itself is not injected; `buildAvailableSkillsBlock` is exported but unused by the app.
-- Permission profile: none. `skill` and `find_skills` are appended as raw `AgentTool`s after the security-wrapped builtins (`use-agent.ts:138`), so they never reach the permission wrapper; `propose_skill` is explicitly exempt.
+- The prompt gives URI examples instead of injecting the catalog.
+- The normal read permission applies. Role restrictions on `find_skills` govern discovery and restrictions on `skill` govern named reads.
 
 ## Inputs
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `SKILL.md` frontmatter `name` | `string` | yes | Catalog key; a skill without a name is ignored. |
-| `description` / `when_to_use` | `string` | no | Joined for catalog and match text. |
+| `description` / `when_to_use` | `string` | no | Description first, with usage guidance as a fallback. |
 | `allowed-tools` / `disallowed-tools` | space-separated list | no | Parsed into metadata only; not enforced by the skill tools. |
 | `model`, `effort`, `context`, `version` | `string` | no | Parsed into metadata only; not carried into stored evolving metadata. |
-| `skill` tool `name` | `string` | yes | Must match a catalog name exactly. |
-| `skill` tool `args` | `string` | no | Replaces `$ARGUMENTS` and `$0` in the body. |
-| `find_skills` `query` | `string` | no | TF-IDF query; `all: true` lists everything. |
+| `skill://<name>[/path]` | URI | for loading | Instructions or a file under the skill directory. |
+| `?args=` | string | no | URL-encoded replacements for `$ARGUMENTS` and `$0`. |
+| `skills://?q=topic` | URI | no | Ranked search. Omit the query to list all skills. |
 | `propose_skill` `action` | `'create' \| 'evolve'` | yes | Evolve requires `existingSkillId`. |
 | `propose_skill` `name` / `description` / `whenToUse` | `string` | yes | 3-80, 12-240, 12-400 characters. |
 | `propose_skill` `content` | `string` | yes | At least 120 characters of Markdown. |
@@ -38,11 +38,11 @@
 
 ## Outputs
 
-- `skill` returns `<skill_content name="…">` with frontmatter stripped, variables substituted, a `file://` base directory, and a `<skill_files>` list.
-- `find_skills` returns `<skill_catalog count="…">`, `<skill_matches query="…" count="…">`, or a "no matches" message followed by the full catalog.
+- Named skills return instructions with frontmatter removed, arguments substituted and supporting file URIs appended.
+- The catalog lists all names alphabetically with one description each, capped at 120 Unicode code points. Missing descriptions fall back to usage guidance or `No description`.
 - `propose_skill` returns text only: `Added pending …` / `Updated pending …` / `The same proposal is already pending: …`, or an error result.
 - Approving a proposal writes `<home>/skills/<id>/metadata.json` and `<home>/skills/<id>/SKILL.md`.
-- Loading an evolving skill increments `useCount` and `updatedAt` in its `metadata.json` (`tools/index.ts:324-336`).
+- Loading an evolving skill increments `useCount` and `updatedAt` in its `metadata.json`.
 
 ## Flow
 
@@ -51,8 +51,8 @@
 3. A directory without `SKILL.md` is treated as a category and its immediate subdirectories are scanned once (`skill.ts:402-412`).
 4. Frontmatter is parsed line-by-line between `---` fences; matching single or double quotes are stripped (`skill.ts:102-140`).
 5. Tags are derived from the directory category, name segments, heading words, description, and `whenToUse`, capped at 30 (`skill.ts:164-199`).
-6. `find_skills` builds a TF-IDF index once per tool instance and returns the top 10 matches at a 0.03 cosine threshold (`tool/skill.ts:53-131`).
-7. `skill` loads the body, removes frontmatter, substitutes `$ARGUMENTS`, `$0`, and `${SPECTRA_SKILL_DIR}`, and reports the base directory plus relative files (`skill.ts:447-472`).
+6. Search indexes each merged catalog once and returns up to ten TF-IDF matches at a 0.03 cosine threshold.
+7. Named reads use `loadSkillContent` for variable substitution, including `${SPECTRA_SKILL_DIR}`. Child paths use the contained filesystem reader.
 8. `propose_skill` normalizes the name into an id, rejects unknown evolve targets, identity collisions with any catalog skill, duplicate canonical content in the catalog, and duplicate content already pending (`propose-skill.ts:37-80`).
 9. Valid proposals enter the in-memory queue keyed by id (create) or `existingSkillId` (evolve), replacing an existing entry while preserving `createdAt` (`pending-skills.ts:17-37`).
 10. `/skills` opens the dialog on the pending tab (`/skills browse` opens All); `a`/`y` approves, `r`/`d` rejects (`commands.ts:855-858`, `skills-dialog.tsx:60-100`).
@@ -64,7 +64,7 @@
 - Evolving skills live at `$SPECTRA_HOME/skills/<id>` (default `~/.spectra/skills`), each with `metadata.json` and `SKILL.md` (`skill-store.ts:23-41`).
 - Metadata fields: `id`, `name`, `description`, `whenToUse`, `tags`, `useCount`, `version`, `parentId`, `createdAt`, `updatedAt`, `origin`.
 - Valid ids match `^[a-z0-9][a-z0-9-]{1,79}$`; `normalizeSkillId` lowercases, replaces separators with `-`, collapses repeats, trims dashes, and truncates to 80 characters.
-- The merged catalog is cached process-wide until `invalidateSkillCatalog()`; the TF-IDF index has its own 60-second cache in `getSkillIndex` (`skill.ts:337-360`).
+- The merged catalog is cached process-wide until `invalidateSkillCatalog()`; the search index follows the catalog object.
 - Pending proposals are held only in a module-level `Map` (`pending-skills.ts:15`); nothing is written until approval.
 
 ## Security
@@ -79,9 +79,9 @@
 
 | Condition | Result |
 | --- | --- |
-| `skill` name not in catalog | `Skill "<name>" not found. Available skills: …`, `isError: true` |
-| `find_skills` with no query and no `all` | Instruction to pass a query or `all: true` |
-| `find_skills` with no matches | "No skills matched …" plus the full catalog |
+| Unknown skill name | Error listing available names |
+| Empty catalog | `No skills available.` |
+| No query matches | A notice and the compact catalog |
 | Proposal name normalizes to fewer than two characters | `The skill name does not produce a valid stable id.` |
 | `action: evolve` without `existingSkillId` | `existingSkillId is required when action is evolve.` |
 | Evolve target not a stored evolving skill | `Cannot evolve unknown learned skill: <id>` |
@@ -97,7 +97,7 @@
 - `allowed-tools`, `disallowed-tools`, `model`, `effort`, and `context` are parsed but never applied when a skill is loaded; only agent definitions filter tools.
 - Pending proposals do not survive a process restart, and there is no persistent review queue.
 - Skill approval always writes to the user-level evolving directory; a project-scoped learned skill cannot be created from the dialog.
-- `loadAllSkills` is cached for the process, and `find_skills` indexes once per tool instance, so external skill edits stay invisible until a mutation or restart invalidates the catalog.
+- Catalog mutations invalidate the cache. External skill edits can require a restart.
 - `substituteVariables` replaces `${SPECTRA_SKILL_DIR}` twice with the same value and does not support `$SPECTRA_SKILL_DIR`.
 - `loadSkillContent` strips frontmatter only when the fence uses LF endings; CRLF files keep the frontmatter in the loaded body.
 - Duplicate detection compares lowercased, whitespace-collapsed content, so cosmetic edits defeat it.
@@ -111,7 +111,7 @@ The proposal fixture redirects `SPECTRA_HOME`, `HOME` and `USERPROFILE` to its t
 - `packages/code/src/__tests__/skill-store.test.ts` — save/load round-trip, `useCount` increments by stored id, loading all evolving skills with ids, evolve preserving `useCount`, id normalization, invalid-id rejection before filesystem access, and missing-skill lookup.
 - `packages/code/src/__tests__/pending-skills.test.ts` — upsert by stable identity with `createdAt` preservation, evolve deduplication by stored id, idempotent approval and rejection.
 - `packages/code/src/__tests__/propose-skill.test.ts` — evidence minimums, added-then-updated proposals, and create collisions with a saved skill.
-- No test covers the skills dialog, `find_skills` ranking, or `skill` variable substitution.
+- `packages/code/src/__tests__/unified-read.test.ts` covers catalog summaries, search, substitution and role restrictions.
 
 ## Related
 

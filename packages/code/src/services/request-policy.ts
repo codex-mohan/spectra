@@ -32,14 +32,14 @@ function concise(tool: AgentTool): AgentTool {
 export function prepareInstructions(context: ContextResult, pool: AgentTool[], window: number | undefined, provider: string, role = '') {
 	const names = new Set(pool.map(tool => tool.name));
 	const available = (name: string) => names.has(name);
-	const skillsHint = available('skill') && available('find_skills') ? '\n\nDiscover relevant skills with find_skills, then load instructions with skill.' : '';
+	const skillsHint = available('read') ? '\n\nUse read with skills:// or skills://?q=topic to discover skills and skill://name to load instructions.' : '';
 	const original = context.sections.baseSystemPrompt;
 	const start = original.indexOf('## Available Tools');
 	const end = original.indexOf('## Code Style');
 	const sections = original.slice(start, end).split(/(?=^\d+\. \*\*)/m);
 	const registered = sections.slice(1).map(section => section.split('## Tool Usage Rules')[0])
 		.filter(section => available(section.match(/\*\*([^*]+)\*\*/)?.[1] ?? ''));
-	const full = start < 0 || end < start || registered.length === 7 ? original : original.slice(0, start) +
+	const full = start < 0 || end < start || registered.length === sections.length - 1 ? original : original.slice(0, start) +
 		(registered.length ? '## Available Tools\n' + registered.join('') : '') +
 		'Use dedicated tools when available and parallelize independent operations.\n\n' + original.slice(end);
 	const guidance = [...new Set(pool.flatMap(t => t.promptGuidelines ?? []))].join('\n');

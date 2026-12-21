@@ -13,10 +13,10 @@
 
 ## Registration / gating
 
-- `createBuiltinTools()` builds the module-level `builtinTools` array at import: `shell`, `read`, `write`, `edit`, `grep`, `glob`, `web_fetch`, `memory`, `propose_skill`, `ask` (`tools/index.ts:38-54`). `read` and `edit` share one `ReadSnapshotStore` so read-issued tags resolve in edits.
+- `createBuiltinTools()` builds the module-level `builtinTools` array at import: `bash`, `read`, `write`, `edit`, `grep`, `glob`, `web_search`, `lsp`, `memory`, `propose_skill`, `ask` (`tools/index.ts:38-54`). `read` and `edit` share one `ReadSnapshotStore` so read-issued tags resolve in edits.
 - `createAllToolsWithSecurity()` builds the per-session list: built-ins wrapped by `wrapExecute`, plus `todo`, an optional `task` tool when an `AgentRegistryConfig` exists, and gated MCP tools (`tools/index.ts:291-305`).
 - `createAllToolsWithExtensions()` adds MCP and custom tools without the security wrapper, for hosts that gate elsewhere.
-- Skill tools (`find_skills`, `skill`) come from `discoverAndCreateSkillTools()`.
+- `read` handles HTTP, skill discovery and named skills. Legacy role rules on `web_fetch`, `find_skills` and `skill` apply to their respective resources.
 - Enabled per agent by `AgentDefinition.tools` (allowlist) and `disallowedTools` (denylist); aliases such as `Read`, `Bash`, `find`, `ls`, `webfetch` are normalized first (`tool-filter.ts:5-40`).
 - Permission profile: read, write, or shell depending on the descriptor plus the host ruleset; see `docs/features/permissions.md`.
 
@@ -43,7 +43,7 @@
 
 ## Flow
 
-`assembleWorkspaceTools` discovers built-ins, plugin tools, MCP tools, custom tools and skills for the three coding hosts. It keeps the first tool per name, filters memory and interactive tools, then applies the selected role.
+`assembleWorkspaceTools` discovers built-ins, plugin tools, MCP tools, custom tools for the three coding hosts. It keeps the first tool per name, filters memory and interactive tools, then applies the selected role.
 
 
 1. `spectraToolToAgentTool(tool, security)` calls `defineTool()`; without a `SecurityManager` the raw `execute` is used unchanged (`tools/index.ts:191-208`).
@@ -52,7 +52,7 @@
 4. The wrapper classifies the operation as read, write, network or execution. The browser implementation checks host permission on open. Read-only roles expose restricted operation enums and enforce the same restrictions at execution.
 5. File tools check external directories, configured permissions and path safety relative to the session root. Relative shell workdirs resolve from that root.
 6. Every path pattern is checked by `security.checkPath()`; write-capable tools then pass the write guard (`tracker.checkWrite`).
-7. `web_fetch` URLs pass through the SSRF guard before execution.
+7. HTTP reads require the `web_fetch` network permission and pass through the SSRF guard.
 8. The underlying tool executes; the result is recorded with the doom loop, and `edit`/`patch` successes and failures feed the patch-spiral detector.
 9. Read/write tracking records `capabilities.reads` paths and successful `capabilities.writes` paths.
 10. `guardToolOutput()` measures text bytes; above `safety.outputBloat.truncateBytes` (default 200000) the full body is written to the artifact store and the inline result is replaced with a 40K head + 40K tail and an `artifact://<id>` marker. `read`/`grep`/`glob` are exempt.

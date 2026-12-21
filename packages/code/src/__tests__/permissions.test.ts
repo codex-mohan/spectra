@@ -50,8 +50,8 @@ describe('tool permissions', () => {
 		});
 		const tools = createAllToolsWithSecurity(security, { model: testModel });
 
-		const webFetch = toolByName(tools, 'web_fetch');
-		const result = await webFetch.execute('call-1', { url: 'not a url' });
+		expect(tools.map(tool => tool.name)).not.toContain('web_fetch');
+		const result = await toolByName(tools, 'read').execute('call-1', { path: 'https://bad host/' });
 
 		expect(requests).toHaveLength(0);
 		expect(result.isError).toBe(true);

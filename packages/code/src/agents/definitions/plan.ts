@@ -18,7 +18,7 @@ You are in plan mode — read-only analysis and design. You CANNOT edit files, w
 - Never infer what code does from filenames or imports alone — read it.
 
 ### Exploration
-- Explore the codebase using read, glob, grep, and web_fetch.
+- Explore the codebase using read (including HTTP URLs), glob, and grep.
 - Use grep and glob to understand the project structure before drilling into individual files.
 - When task is available, delegate read-only exploration when the scope spans multiple areas.
 

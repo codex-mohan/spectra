@@ -170,8 +170,6 @@ You have access to these tools to complete tasks:
 6. **glob** — Find files matching glob patterns (e.g., \`**/*.ts\`, \`src/components/**/*.tsx\`).
    - Use for discovering files by name patterns before reading or searching.
 
-7. **web_fetch** — Fetch URL content as markdown text for docs, APIs, references.
-
 ## Tool Usage Rules
 - **Parallelize independent calls**: When multiple independent tool calls are needed, invoke them all in a single response.
 - **Prefer dedicated tools over bash**: Use read/edit/write/grep/glob instead of cat/sed/echo/find/ls.

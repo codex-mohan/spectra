@@ -250,6 +250,7 @@ The `read` tool accepts ordinary paths, HTTP(S) URLs, and internal resource URIs
 
 | Protocol | Resource |
 |---|---|
+| `skills://` | All available skills with short descriptions. Add `?q=topic` for ranked matches. |
 | `skill://<name>[/path]` | Bundled, evolving, user, or project skill files |
 | `rule://<name>` | Active project instruction sources |
 | `agent://<id>[/field]` | Background task or child-session output, with JSON field extraction |
@@ -354,7 +355,7 @@ when_to_use: when the user asks to deploy to our platform
 3. Deploy with the custom platform CLI.
 ```
 
-During a session, the agent can use `find_skills` to discover relevant skills and `skill` to load instructions. A completed, reusable workflow may be submitted through `propose_skill`; proposals remain pending until you approve or reject them with `/skills`. Ordinary tasks no longer launch automatic skill synthesis.
+During a session, the agent uses `read` with `skills://` to discover skills and `skill://<name>` to load instructions. A completed, reusable workflow may be submitted through `propose_skill`; proposals remain pending until you approve or reject them with `/skills`. Ordinary tasks no longer launch automatic skill synthesis.
 
 ## Security
 
@@ -423,7 +424,7 @@ Block sensitive paths by default and allow specific exceptions:
 
 ### SSRF guard
 
-`web_fetch` can block loopback and private-network addresses:
+HTTP(S) reads use the `web_fetch` network permission and can block loopback and private-network addresses.
 
 ```json
 {

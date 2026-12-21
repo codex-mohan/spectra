@@ -1,11 +1,11 @@
 import type { SpectraTool } from './types.js';
 import { createShellTool } from './shell.js';
+import { splitReadTarget } from './read-selectors.js';
 import { createReadTool } from './read.js';
 import { createWriteTool } from './write.js';
 import { createEditTool } from './edit.js';
 import { createGrepTool } from './grep.js';
 import { createGlobTool } from './glob.js';
-import { createWebFetchTool } from './web-fetch.js';
 import { createWebSearchTool } from './web-search/index.js';
 import { createLspTool, LSP_WRITE_ACTIONS } from './lsp.js';
 import { createJobTool, createIrcTool } from './job.js';
@@ -21,8 +21,7 @@ import { createTaskTool } from './task.js';
 import { createTodoTool } from './todo.js';
 import { createAskTool, type AskHandler } from './ask.js';
 import type { AgentTool, ToolResult } from '@mohanscodex/spectra-agent';
-import { defineTool, createSkillTool, createFindSkillsTool, uniqueTools, withToolPolicy } from '@mohanscodex/spectra-agent';
-import type { Skill } from '@mohanscodex/spectra-agent';
+import { defineTool, uniqueTools, withToolPolicy } from '@mohanscodex/spectra-agent';
 import { textResult } from './utils.js';
 import { listConnectedServers } from '../integrations/mcp/index.js';
 import { createMcpAgentTools } from './mcp-tool.js';
@@ -32,12 +31,9 @@ import type { ApprovalTier } from '../security/approval.js';
 import { createSecurityManager, PermissionDeniedError } from '../security/index.js';
 import { filterToolsByAgent } from '../agents/index.js';
 import type { AgentRegistryConfig } from '../agents/registry.js';
-import { incrementUseCount, getEvolvingSkillId } from '../services/skill-store.js';
-import { loadAllSkills } from '../services/skill-catalog.js';
 import type { SessionStore } from '../services/session-store.js';
-import { dirname, join, resolve } from 'path';
+import { join, resolve } from 'path';
 import { guardToolOutput } from '../security/output-guard.js';
-import { fileURLToPath } from 'url';
 
 import { ReadSnapshotStore } from './read-snapshots.js';
 export { type SpectraTool } from './types.js';
@@ -56,7 +52,6 @@ function createBuiltinTools(
 		createEditTool({ cwd: readOptions.cwd, ...editOptions, snapshots }),
 		createGrepTool(readOptions.cwd),
 		createGlobTool(readOptions.cwd),
-		createWebFetchTool(guard),
 		createWebSearchTool(guard, readOptions.cwd),
 		createLspTool(readOptions.cwd),
 		createMemoryTool(readOptions.cwd),
@@ -123,12 +118,14 @@ function wrapExecute(tool: SpectraTool, security: SecurityManager, cwd: string):
 	const doomLoop = security.getDoomLoop();
 
 	return async (args, ctx) => {
-		if (tool.name === 'web_fetch' || tool.name === 'webfetch') {
-			const url = typeof args?.url === 'string' ? args.url : undefined;
+		const httpRead = tool.name === 'read' && typeof args?.path === 'string' && /^https?:\/\//i.test(args.path);
+		let url: string | undefined;
+		if (httpRead || tool.name === 'web_fetch' || tool.name === 'webfetch') {
 			try {
+				url = httpRead ? splitReadTarget(args.path).target : args.url;
 				if (url) new URL(url);
 			} catch {
-				return { content: [{ type: 'text', text: `Invalid URL: ${url}` }], isError: true };
+				return { content: [{ type: 'text', text: 'Invalid URL: ' + (args.path ?? args.url) }], isError: true };
 			}
 		}
 
@@ -146,7 +143,7 @@ function wrapExecute(tool: SpectraTool, security: SecurityManager, cwd: string):
 			}
 		}
 
-		const patterns = security.extractToolPatterns(tool.name, args);
+		const patterns = security.extractToolPatterns(tool.name, httpRead ? { ...args, path: url } : args);
 
 		const action = typeof args?.action === 'string' ? args.action : typeof args?.op === 'string' ? args.op : '';
 		const lspWrite = tool.name === 'lsp' && LSP_WRITE_ACTIONS.has(action);
@@ -181,6 +178,9 @@ function wrapExecute(tool: SpectraTool, security: SecurityManager, cwd: string):
 				: patterns.pathPatterns.length > 0 ? patterns.pathPatterns : patterns.toolPatterns;
 			try {
 				await security.checkPermission(permission, targets, tool.name, detail, { tier });
+				if (httpRead) {
+					await security.checkPermission('web_fetch', targets, tool.name, detail, { tier: 'network' });
+				}
 			} catch (err) {
 				if (err instanceof PermissionDeniedError) {
 					return { content: [{ type: 'text', text: `Permission denied: ${err.message}` }], isError: true, denied: true };
@@ -212,13 +212,10 @@ function wrapExecute(tool: SpectraTool, security: SecurityManager, cwd: string):
 			}
 		}
 
-		if (tool.name === 'web_fetch' || tool.name === 'webfetch') {
-			const url = (args as Record<string, unknown>).url as string | undefined;
-			if (url) {
-				const ssrfResult = security.getSsrfGuard().check(url);
-				if (!ssrfResult.ok) {
-					return { content: [{ type: 'text', text: `SSRF guard: ${ssrfResult.reason}` }], isError: true, denied: true };
-				}
+		if (url) {
+			const ssrfResult = security.getSsrfGuard().check(url);
+			if (!ssrfResult.ok) {
+				return { content: [{ type: 'text', text: 'SSRF guard: ' + ssrfResult.reason }], isError: true, denied: true };
 			}
 		}
 
@@ -441,7 +438,7 @@ export async function createAllToolsWithExtensions(options: { includeSkillPropos
 
 export async function initializeWorkspaceTools(cwd: string) {
 	const host = workspacePluginHost(cwd);
-	host.setReservedToolNames([...builtinTools.map(t => t.name), 'skill', 'find_skills', 'todo', 'task', 'job', 'irc', ...createBrowserTools().map(t => t.name)]);
+	host.setReservedToolNames([...builtinTools.map(t => t.name), 'web_fetch', 'skill', 'find_skills', 'todo', 'task', 'job', 'irc', ...createBrowserTools().map(t => t.name)]);
 	await host.initialize(cwd);
 }
 
@@ -499,32 +496,6 @@ export function createAllToolsWithSecurity(
 	return uniqueTools(tools);
 }
 
-export async function discoverAndCreateSkillTools(cwd = process.cwd()): Promise<{
-	skills: Map<string, Skill>;
-	tools: AgentTool[];
-}> {
-	const skills = await loadAllSkills(cwd);
-
-	const tools: AgentTool[] = [];
-	if (skills.size > 0) {
-		const skillTool = createSkillTool(skills);
-		const executeSkill = skillTool.execute;
-		skillTool.execute = async (toolCallId, args) => {
-			const result = await executeSkill(toolCallId, args);
-			if (!result.isError && typeof args.name === 'string') {
-				const usedSkill = skills.get(args.name);
-				if (usedSkill) {
-					const evolvingSkillId = getEvolvingSkillId(usedSkill);
-					if (evolvingSkillId) incrementUseCount(evolvingSkillId).catch(() => {});
-				}
-			}
-			return result;
-		};
-		tools.push(createFindSkillsTool(skills), skillTool);
-	}
-	return { skills, tools };
-}
-
 export function getToolDisplayName(tool: SpectraTool, args: unknown, result?: ToolResult): string {
 	if (!tool.displayName) return tool.name;
 	if (typeof tool.displayName === 'string') return tool.displayName;
@@ -541,9 +512,8 @@ export async function assembleWorkspaceTools(
 	await initializeWorkspaceTools(cwd);
 	const builtin = createAllToolsWithSecurity(security, registry, store, sessionId, ask, cwd);
 	const custom = (await loadCustomTools(cwd)).map(tool => gateExtension(tool, security, cwd, 'custom'));
-	const { tools: skills } = await discoverAndCreateSkillTools(cwd).catch(() => ({ tools: [] }));
 	const memoryEnabled = loadConfig(cwd).memory?.enabled !== false;
-	const tools = uniqueTools([...builtin, ...custom, ...skills]).filter(tool =>
+	const tools = uniqueTools([...builtin, ...custom]).filter(tool =>
 		(memoryEnabled || tool.name !== 'memory') && (ask || !['ask', 'propose_skill'].includes(tool.name)));
 	return filterToolsByAgent(tools, agentName, catalog);
 }

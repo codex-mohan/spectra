@@ -43,6 +43,7 @@ export function createInternalUrlRouter(): InternalUrlRouter {
 		new PrProtocolHandler(),
 		new RuleProtocolHandler(),
 		new SkillProtocolHandler(),
+		new SkillProtocolHandler('skills'),
 		new SpectraProtocolHandler(),
 		new SshProtocolHandler(),
 		new VaultProtocolHandler(),

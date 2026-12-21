@@ -9,6 +9,7 @@ export interface SafeFetchOptions {
 	body?: string;
 	signal?: AbortSignal;
 	timeoutMs?: number;
+	followRedirects?: boolean;
 	maxBytes?: number;
 }
 
@@ -104,6 +105,7 @@ export async function safeFetch(
 		}
 
 		if (response.status >= 300 && response.status < 400) {
+			if (options.followRedirects === false) return { ok: false, error: 'HTTP redirects are disabled' };
 			const location = response.headers.get('location');
 			if (!location) return { ok: false, error: `Redirect ${response.status} without a Location header` };
 			if (hop === MAX_REDIRECTS) return { ok: false, error: 'Too many redirects' };
