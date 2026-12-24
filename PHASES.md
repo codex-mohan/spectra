@@ -57,7 +57,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | 9A | Runtime, instruction and tool audit | M | done | 9C |
 | 9B | Shared coding runtime and headless CLI | L | done | 9A |
 | 9D | Reproducible benchmark baseline | L | done | 9B |
-| 9E | Branchcut native search | L | planned | 9D |
+| 9E | Branchcut native search | L | done | 9D |
 | 9F | Standalone distribution and signed releases | L | planned | 9E |
 | 10 | Context engineering and local models | L | planned | 9 |
 | 11 | Verification and failure recovery | L | planned | 10 |
@@ -68,7 +68,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | 16 | Advanced TUI and review workflows | L | planned | 15 |
 | 8 | Adaptive agent profiles (recursive refinement) | XL | blocked | 5, 7, 16 |
 
-**Phase 9 progress.** Structured memory (9C), the [runtime audit](AUDIT-9A.md) (9A), the [shared runtime and headless CLI](docs/features/headless.md) (9B) and the benchmark baseline (9D) are complete. Phase 9E remains planned.
+**Phase 9 progress.** Structured memory (9C), the [runtime audit](AUDIT-9A.md) (9A), the [shared runtime and headless CLI](docs/features/headless.md) (9B), the benchmark baseline (9D) and [Branchcut search](docs/features/search.md) (9E) are complete. Phase 9F remains planned.
 
 **SDK work.** [SDK-1, SDK-2 and SDK-3](#sdk-delivery-track) are complete for the TypeScript SDK. SDK-4 through SDK-8 are implementation-complete pending the deferred documentation pass.
 
@@ -896,6 +896,8 @@ Both tools work without `rg` on PATH. Unsupported native capabilities select the
 ### Verification
 
 Run Windows and POSIX fixtures covering hidden files, ignored paths, Unicode, regex, context lines, no matches, denied paths, cancellation and large trees. Recheck the 9D subset.
+
+**Evidence (2026-12-24).** `glob` prefers `@branchcut/node` 0.4.0 and falls back explicitly to the Branchcut 0.4.0 CLI; `grep` uses the unified Branchcut 0.4.0 CLI JSONL path. Windows and Linux fixtures passed for hidden files, `.gitignore`/`.ignore`, Unicode paths, regex, context records, no matches, traversal errors and cancellation; both fixtures also passed with `rg` removed from `PATH`. `benchmarks/search-parity.ts` confirmed identical sorted file lists and matches across legacy `rg`, native discovery plus CLI grep, and CLI discovery plus CLI grep (1,202 files, 5 matches, 2 calls, about 25.6k estimated output tokens); timings and method are recorded in [Search](docs/features/search.md#backend-parity-comparison). The 9D smoke baseline was rechecked with the rebuilt 9E and Branchcut 0.4.0 Linux binaries. Packaging the Branchcut CLI and `@branchcut/node` into release artifacts remains in Phase 9F.
 
 ---
 

@@ -1,15 +1,21 @@
 import { z } from 'zod';
 import type { SpectraTool } from './types.js';
-import { errorResult, spawnRg, textResult } from './utils.js';
-import { resolve } from 'path';
+import { searchErrorResult, searchResultDetails, textResult } from './utils.js';
+import { searchContent, type SearchServiceOptions } from '../services/search.js';
 
-export function createGrepTool(cwd: string = process.cwd()): SpectraTool {
+function positiveLimit(value: number | undefined, fallback: number): number {
+	if (value === undefined || !Number.isFinite(value) || value <= 0) return fallback;
+	return Math.max(1, Math.floor(value));
+}
+
+export function createGrepTool(cwd: string = process.cwd(), searchOptions: SearchServiceOptions = {}): SpectraTool {
 	return {
 		name: 'grep',
 		capabilities: { reads: true, writes: false },
 		description: `Search file contents using regular expressions.
-Uses ripgrep (rg) for fast searching.
+Uses Branchcut JSONL content search through the bundled CLI.
 Returns matching file paths, line numbers, and the matched lines.
+Includes hidden files, honors .gitignore/.ignore rules, and skips .git.
 Results are truncated to prevent large outputs.`,
 		displayName: (args: { pattern: string }) => `"${args.pattern}"`,
 		parameters: z.object({
@@ -18,45 +24,27 @@ Results are truncated to prevent large outputs.`,
 			path: z.string().optional().describe('Directory to search in (defaults to cwd)'),
 			maxResults: z.number().optional().describe('Maximum number of results to return'),
 		}),
-		execute: async ({ pattern, include, path, maxResults }) => {
-			const searchDir = path ? resolve(cwd, path) : cwd;
-			const limit = maxResults || 50;
-
+		execute: async ({ pattern, include, path, maxResults }, ctx) => {
+			const limit = positiveLimit(maxResults, 50);
 			try {
-				const args = [
-					'-n',
-					'--no-heading',
-					'--hidden',
-					'--no-config',
-					'--glob=!.git/*',
-					`--max-count=${limit}`,
-				];
-
-				if (include) {
-					args.push(`--glob=${include}`);
-				}
-
-				args.push('--', pattern, searchDir);
-
-				const result = await spawnRg(args);
-
-				if (result.code > 1) {
-					return errorResult(`ripgrep error: ${result.stderr || 'unknown error'}`);
-				}
-
-				if (!result.stdout) return textResult('No matches found.');
-
-				const lines = result.stdout.split('\n');
-				const truncated = lines.length >= limit;
-				return textResult(
-					lines.join('\n') + (truncated ? `\n... (truncated at ${limit} results)` : ''),
-				);
+				const result = await searchContent({
+					cwd,
+					pattern,
+					include,
+					path,
+					maxResults: limit,
+					signal: ctx?.signal,
+				}, searchOptions);
+				const details = searchResultDetails(result.selection, {
+					truncated: result.truncated,
+					total: result.total,
+				});
+				if (result.matches.length === 0) return textResult('No matches found.', details);
+				const lines = result.matches.map((match) => `${match.path}:${match.line}:${match.text}`);
+				const suffix = result.truncated ? `\n... (truncated at ${limit} results)` : '';
+				return textResult(lines.join('\n') + suffix, details);
 			} catch (err: unknown) {
-				const error = err as { message?: string };
-				if (error.message === 'RIPGREP_NOT_FOUND') {
-					return errorResult('ripgrep (rg) not found. Install it: https://github.com/BurntSushi/ripgrep#installation');
-				}
-				return errorResult(`Search failed: ${error.message || 'unknown error'}`);
+				return searchErrorResult(err, 'Search failed');
 			}
 		},
 	};

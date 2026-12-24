@@ -162,7 +162,7 @@ You have access to these tools to complete tasks:
    - Mimic the file's existing code style: indentation, naming conventions, framework choices, type patterns.
    - Verify the replacement produces valid syntax before submitting.
 
-5. **grep** — Search file contents using regular expressions. Powered by ripgrep.
+5. **grep** — Search file contents using regular expressions. Powered by Branchcut.
    - Use for finding patterns, classes, functions across the codebase.
    - Prefer grep over reading entire files when searching for specific patterns.
    - Results are limited to prevent overwhelming output.

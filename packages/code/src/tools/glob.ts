@@ -1,15 +1,21 @@
 import { z } from 'zod';
 import type { SpectraTool } from './types.js';
-import { errorResult, spawnRg, textResult } from './utils.js';
-import { resolve } from 'path';
+import { searchErrorResult, searchResultDetails, textResult } from './utils.js';
+import { discoverFiles, type SearchServiceOptions } from '../services/search.js';
 
-export function createGlobTool(cwd: string = process.cwd()): SpectraTool {
+function positiveLimit(value: number | undefined, fallback: number): number {
+	if (value === undefined || !Number.isFinite(value) || value <= 0) return fallback;
+	return Math.max(1, Math.floor(value));
+}
+
+export function createGlobTool(cwd: string = process.cwd(), searchOptions: SearchServiceOptions = {}): SpectraTool {
 	return {
 		name: 'glob',
 		capabilities: { reads: true, writes: false },
 		description: `Find files matching a glob pattern.
-Uses ripgrep (rg) for fast file listing.
+Uses Branchcut, preferring the native @branchcut/node binding when available and otherwise the bundled Branchcut CLI.
 Supports common glob patterns like **/*.ts, src/**/*.css, etc.
+Includes hidden files, honors .gitignore/.ignore rules, and skips .git.
 Results are limited to prevent overwhelming output.`,
 		displayName: (args: { pattern: string }) => args.pattern,
 		parameters: z.object({
@@ -17,39 +23,25 @@ Results are limited to prevent overwhelming output.`,
 			path: z.string().optional().describe('Directory to search in (defaults to cwd)'),
 			maxResults: z.number().optional().describe('Maximum number of results to return'),
 		}),
-		execute: async ({ pattern, path, maxResults }) => {
-			const searchDir = path ? resolve(cwd, path) : cwd;
-			const limit = maxResults || 100;
-
+		execute: async ({ pattern, path, maxResults }, ctx) => {
+			const limit = positiveLimit(maxResults, 100);
 			try {
-				const args = [
-					'--no-config',
-					'--files',
-					'--hidden',
-					'--glob=!.git/*',
-					`--glob=${pattern}`,
-					searchDir,
-				];
-
-				const result = await spawnRg(args);
-
-				if (result.code > 1) {
-					return errorResult(`ripgrep error: ${result.stderr || 'unknown error'}`);
-				}
-
-				if (!result.stdout) return textResult('No files matched the pattern.');
-
-				const lines = result.stdout.split('\n');
-				const truncated = lines.length > limit;
-				return textResult(
-					lines.slice(0, limit).join('\n') + (truncated ? `\n... (${lines.length} results, truncated at ${limit})` : ''),
-				);
+				const result = await discoverFiles({
+					cwd,
+					pattern,
+					path,
+					maxResults: limit,
+					signal: ctx?.signal,
+				}, searchOptions);
+				const details = searchResultDetails(result.selection, {
+					truncated: result.truncated,
+					total: result.total,
+				});
+				if (result.files.length === 0) return textResult('No files matched the pattern.', details);
+				const suffix = result.truncated ? `\n... (${result.total} results, truncated at ${limit})` : '';
+				return textResult(result.files.join('\n') + suffix, details);
 			} catch (err: unknown) {
-				const error = err as { message?: string };
-				if (error.message === 'RIPGREP_NOT_FOUND') {
-					return errorResult('ripgrep (rg) not found. Install it: https://github.com/BurntSushi/ripgrep#installation');
-				}
-				return errorResult(`Glob search failed: ${error.message || 'unknown error'}`);
+				return searchErrorResult(err, 'Glob search failed');
 			}
 		},
 	};
