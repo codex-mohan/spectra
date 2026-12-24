@@ -250,10 +250,14 @@ describe('live tool streaming', () => {
 		expect(onHoverChange).toHaveBeenLastCalledWith(true);
 		(card.onMouseOut as () => void)();
 		expect(onHoverChange).toHaveBeenLastCalledWith(false);
-		const expandControl = findIntrinsic(collapsed, 'box').map(elementProps)
-			.filter((props) => typeof props.onMouseDown === 'function');
-		expect(expandControl).toHaveLength(1);
-		(expandControl[0]!.onMouseDown as () => void)();
+		const release = card.onMouseUp as (event: unknown) => void;
+		const mouse = (selection = '', isDragging = false, button = 0) => ({
+			button, isDragging, target: { ctx: { getSelection: () => ({ getSelectedText: () => selection }) } },
+		});
+		release(mouse('selected command'));
+		release(mouse('', false, 2));
+		expect(toggleExpanded).not.toHaveBeenCalled();
+		release(mouse('', true));
 		expect(toggleExpanded).toHaveBeenCalledOnce();
 
 		const collapsedTexts = findIntrinsic(collapsed, 'text').map(textContent);
@@ -270,12 +274,15 @@ describe('live tool streaming', () => {
 		const expanded = renderMessageView({ msg, width: 60, expanded: true, toggleExpanded, hovered: true });
 		const boxes = findIntrinsic(expanded, 'box').map(elementProps);
 		expect(boxes[0].backgroundColor).toBe(c.bgToolHover);
-		const controls = boxes.filter(box => typeof box.onMouseDown === 'function');
-		expect(controls.map(box => textContent(box.children as ReactNode))).toEqual(['collapse']);
-		(controls[0].onMouseDown as () => void)();
+		const collapse = boxes[0].onMouseUp as (event: unknown) => void;
+		collapse(mouse('selected output'));
+		expect(toggleExpanded).toHaveBeenCalledOnce();
+		collapse(mouse());
 		expect(toggleExpanded).toHaveBeenCalledTimes(2);
 		const texts = findIntrinsic(expanded, 'text');
 		expect(texts.map(textContent)).toContain(command);
+		expect(texts.filter(node => textContent(node) === 'collapse')).toHaveLength(1);
+		expect(texts.some(node => elementProps(node).onMouseDown || elementProps(node).onMouseUp)).toBe(false);
 		expect(texts.map(textContent).slice(-3)).toEqual([output, 'collapse', 'Wall: 2.14s | Timeout: 1800s']);
 		expect(elementProps(texts.at(-2)!).fg).toBe(c.accent);
 		expect(elementProps(texts.find(node => textContent(node) === output)!)).toMatchObject({
@@ -289,7 +296,7 @@ describe('live tool streaming', () => {
 			]);
 			expect(textContent(short)).not.toContain('earlier lines');
 			const simple = renderMessageView({ msg: { ...msg, content, toolArguments: { command: 'ls' } }, width: 60, toggleExpanded });
-			expect(findIntrinsic(simple, 'box').some(box => elementProps(box).onMouseDown)).toBe(false);
+			expect(findIntrinsic(simple, 'box').some(box => elementProps(box).onMouseUp)).toBe(false);
 		}
 	});
 

@@ -1397,13 +1397,6 @@ export function renderMessageView({
 			const earlierLines = tail.hidden
 				? `(${tail.hidden} earlier ${tail.hidden === 1 ? 'line' : 'lines'})`
 				: null;
-			const toggle = canExpand && (
-				<box height={1} onMouseDown={toggleExpanded}>
-					<text fg={c.accent} selectable={false} wrapMode="none" truncate>
-						{expanded ? 'collapse' : 'expand'}
-					</text>
-				</box>
-			);
 			const description = (argsObj as any)?.description;
 			const exitCode = msg.exitCode ?? null;
 			const exitColor = exitCode === 0 && !toolError ? c.success : c.error;
@@ -1428,8 +1421,13 @@ export function renderMessageView({
 					border={['left']}
 					customBorderChars={SB}
 					borderColor={shellColor}
-					onMouseOver={() => onHoverChange?.(true)}
+					onMouseOver={canExpand ? () => onHoverChange?.(true) : undefined}
 					onMouseOut={() => onHoverChange?.(false)}
+					onMouseUp={canExpand ? event => {
+						// OpenTUI also marks plain clicks on selectable text as dragging until release.
+						if (event.button !== 0 || event.target?.ctx.getSelection()?.getSelectedText()) return;
+						toggleExpanded?.();
+					} : undefined}
 				>
 					<box flexDirection="row" gap={1} overflow="hidden">
 						<text fg={shellColor} flexShrink={0}>{shellVisual.glyph} Bash</text>
@@ -1447,7 +1445,7 @@ export function renderMessageView({
 							: <code content={command} wrapMode="char" syntaxStyle={mdStyle} filetype="bash" streaming={!msg.toolArgumentsComplete} conceal={true} drawUnstyledText={!!msg.toolArgumentsComplete} flexShrink={1} minWidth={0} selectable />}
 					</box>
 					{!expanded && earlierLines && (
-						<text fg={c.accent} selectable={false} onMouseDown={toggleExpanded}>{earlierLines}</text>
+						<text fg={c.accent} selectable={false}>{earlierLines}</text>
 					)}
 					{output ? (
 						<text fg={toolError ? c.error : c.text} width="100%" minWidth={0} wrapMode="char" selectable>
@@ -1458,7 +1456,11 @@ export function renderMessageView({
 							{toolError ? 'Command failed with no output' : msg.streaming ? 'Running...' : 'No output'}
 						</text>
 					)}
-					{toggle}
+					{canExpand && (
+						<text fg={c.accent} selectable={false} wrapMode="none" truncate>
+							{expanded ? 'collapse' : 'expand'}
+						</text>
+					)}
 					{(wallStr || timeoutStr) && (
 						<text fg={c.subtext} wrapMode="word">
 							{[wallStr && 'Wall: ' + wallStr, timeoutStr && 'Timeout: ' + timeoutStr].filter(Boolean).join(' | ')}
