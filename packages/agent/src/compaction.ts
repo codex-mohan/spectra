@@ -5,6 +5,14 @@ import { BudgetExceededError, type RunBudget } from './limits.js';
 
 const DEFAULT_RESERVE_TOKENS = 16_384;
 const DEFAULT_KEEP_RECENT_TOKENS = 20_000;
+const DEFAULT_PRUNE_PROTECT_TOKENS = 40_000;
+const DEFAULT_PRUNE_MIN_SAVINGS = 20_000;
+const DEFAULT_PRUNE_MIN_RESULT_TOKENS = 50;
+const DEFAULT_PRUNE_CACHE_WARM_TOKENS = 8_000;
+const DEFAULT_PRUNE_CACHE_IDLE_MS = 90 * 60_000;
+const PRUNE_PREVIEW_CHARS = 256;
+const EMERGENCY_PRUNE_PREVIEWS = [2_000, 512, PRUNE_PREVIEW_CHARS, 0] as const;
+const EMERGENCY_PRUNE_MARKER = '[Tool output abbreviated to fit the context window]';
 const IMAGE_TOKEN_ESTIMATE = 1_200;
 const MESSAGE_FRAMING_TOKENS = 4;
 
@@ -38,8 +46,18 @@ export interface CompactionOptions extends CompactionCallbacks {
 	countTokens?: (text: string) => number;
 	/** Also preserves the entire call/result group when any member is pinned. */
 	pinned?: (message: Message) => boolean;
-	/** Replace stale text results with a short preview and any artifact references. Set false to disable. */
+	/** Abbreviate old text results during compaction. Set false to disable. */
 	pruneToolOutputs?: boolean;
+	/** Protect recent tool output from a prune-only reduction. Defaults to a value scaled from available room and capped at 40,000 tokens. */
+	pruneProtectTokens?: number;
+	/** Require meaningful estimated savings before committing a prune-only reduction. Defaults to a value scaled from available room and capped at 20,000 tokens. */
+	pruneMinimumSavings?: number;
+	/** Skip tool results with fewer text tokens. Defaults to 50. */
+	pruneMinimumResultTokens?: number;
+	/** Only rewrite results whose following suffix fits this warm-cache budget. Defaults to 8,000 tokens. */
+	pruneCacheWarmTokens?: number;
+	/** Treat the prompt cache as cold when the latest message is at least this old. Defaults to 90 minutes. */
+	pruneCacheIdleMs?: number;
 	/** Use an explicit secondary model instead of the session model. */
 	summaryModel?: Model;
 	/** Shared ledger charged for provider summary attempts, tokens, cost and deadline. */
@@ -376,15 +394,207 @@ export function compactMessages(
 	return replacePrefix(messages, cut, summary, pinnedMessages(messages.slice(0, cut), options.pinned), options);
 }
 
-function prune(message: Message): Message {
-	if (message.role !== 'toolResult' || message.isError) return message;
+type TokenCounter = (text: string) => number;
+
+function nonNegativeOption(value: number | undefined, fallback: number): number {
+	return typeof value === 'number' && Number.isFinite(value) && value >= 0
+		? Math.floor(value)
+		: fallback;
+}
+
+function toolResultTextTokens(message: ToolResultMessage, countTokens: TokenCounter): number {
+	let tokens = 0;
+	for (const block of message.content) {
+		if (block.type === 'text') tokens += countTokens(block.text);
+	}
+	return tokens;
+}
+
+function isProtectedToolResult(message: ToolResultMessage): boolean {
+	if (message.isError) return true;
+	const toolName = message.toolName.toLowerCase();
+	if (toolName === 'skill' || toolName === 'skills' || toolName === 'find_skills') return true;
+	if (toolName !== 'read') return false;
+	for (const block of message.content) {
+		if (block.type === 'text' && /^(?:\[[^\]]*?)?skills?:\/\//im.test(block.text.slice(0, 1024))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function pruneToolResult(
+	message: ToolResultMessage,
+	countTokens: TokenCounter,
+	minimumResultTokens: number,
+	previewChars = PRUNE_PREVIEW_CHARS,
+	marker = '[Earlier tool output abbreviated]',
+): { message: ToolResultMessage; saved: number } | undefined {
+	if (isProtectedToolResult(message)) return undefined;
+	if (toolResultTextTokens(message, countTokens) < minimumResultTokens) return undefined;
+
+	let changed = false;
 	const content = message.content.map(block => {
-		if (block.type !== 'text' || block.text.length <= 1024) return block;
+		if (block.type !== 'text') return block;
+		const currentTokens = countTokens(block.text);
+		if (currentTokens <= 0) return block;
 		const refs = [...new Set(block.text.match(/artifact:\/\/[^\s"'<>]+/g) ?? [])];
-		const text = [block.text.slice(0, 256), '[Earlier tool output abbreviated]', ...refs].join('\n');
-		return text.length < block.text.length ? { ...block, text } : block;
+		const preview = previewChars > 0 ? block.text.slice(0, previewChars) : '';
+		const text = [preview, marker, ...refs].filter(Boolean).join('\n');
+		const nextTokens = countTokens(text);
+		if (nextTokens >= currentTokens || text.length >= block.text.length) return block;
+		changed = true;
+		return { ...block, text };
 	});
-	return { ...message, content };
+	if (!changed) return undefined;
+
+	const next: ToolResultMessage = { ...message, content };
+	const saved =
+		estimateMessageTokens(message, { countTokens, excludeOpaqueReasoning: true }) -
+		estimateMessageTokens(next, { countTokens, excludeOpaqueReasoning: true });
+	return saved > 0 ? { message: next, saved } : undefined;
+}
+
+function pruneMessagesForSummary(messages: readonly Message[], options: CompactionOptions): Message[] {
+	if (options.pruneToolOutputs === false) return [...messages];
+	const countTokens = options.countTokens ?? estimateTokens;
+	const minimumResultTokens = nonNegativeOption(
+		options.pruneMinimumResultTokens,
+		DEFAULT_PRUNE_MIN_RESULT_TOKENS,
+	);
+	return messages.map(message => {
+		if (message.role !== 'toolResult') return message;
+		return pruneToolResult(message, countTokens, minimumResultTokens)?.message ?? message;
+	});
+}
+
+function latestMessageTimestamp(messages: readonly Message[]): number | undefined {
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const timestamp = messages[index]?.timestamp;
+		if (typeof timestamp === 'number' && Number.isFinite(timestamp)) return timestamp;
+	}
+	return undefined;
+}
+
+interface CacheAwarePrunePlan {
+	messages: Message[];
+	saved: number;
+	prunedCount: number;
+}
+
+function planCacheAwarePrune(
+	messages: readonly Message[],
+	cut: number,
+	keep: ReadonlySet<Message>,
+	options: CompactionOptions,
+	room: number,
+): CacheAwarePrunePlan | undefined {
+	const countTokens = options.countTokens ?? estimateTokens;
+	const protectTokens = nonNegativeOption(
+		options.pruneProtectTokens,
+		Math.min(DEFAULT_PRUNE_PROTECT_TOKENS, Math.max(0, Math.floor(room * 0.25))),
+	);
+	const minimumSavings = nonNegativeOption(
+		options.pruneMinimumSavings,
+		Math.min(DEFAULT_PRUNE_MIN_SAVINGS, Math.max(0, Math.floor(room * 0.125))),
+	);
+	const minimumResultTokens = nonNegativeOption(
+		options.pruneMinimumResultTokens,
+		DEFAULT_PRUNE_MIN_RESULT_TOKENS,
+	);
+	const cacheWarmTokens = nonNegativeOption(
+		options.pruneCacheWarmTokens,
+		DEFAULT_PRUNE_CACHE_WARM_TOKENS,
+	);
+	const cacheIdleMs = nonNegativeOption(
+		options.pruneCacheIdleMs,
+		DEFAULT_PRUNE_CACHE_IDLE_MS,
+	);
+	const lastTimestamp = latestMessageTimestamp(messages);
+	const cacheCold =
+		lastTimestamp !== undefined && Date.now() - lastTimestamp >= cacheIdleMs;
+
+	const suffixTokens = new Array<number>(messages.length + 1).fill(0);
+	for (let index = messages.length - 1; index >= 0; index--) {
+		suffixTokens[index] =
+			suffixTokens[index + 1]! +
+			estimateMessageTokens(messages[index]!, { countTokens });
+	}
+
+	const replacements = new Map<number, Message>();
+	let accumulatedToolTokens = 0;
+	let saved = 0;
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index]!;
+		if (message.role !== 'toolResult') continue;
+		const messageTokens = estimateMessageTokens(message, { countTokens });
+		const cacheSafe = cacheCold || suffixTokens[index + 1]! <= cacheWarmTokens;
+		if (
+			index < cut &&
+			!keep.has(message) &&
+			accumulatedToolTokens >= protectTokens &&
+			cacheSafe
+		) {
+			const pruned = pruneToolResult(message, countTokens, minimumResultTokens);
+			if (pruned) {
+				replacements.set(index, pruned.message);
+				saved += pruned.saved;
+			}
+		}
+		accumulatedToolTokens += messageTokens;
+	}
+
+	if (replacements.size === 0 || saved < minimumSavings) return undefined;
+	return {
+		messages: messages.map((message, index) => replacements.get(index) ?? message),
+		saved,
+		prunedCount: replacements.size,
+	};
+}
+
+function planEmergencyPrune(
+	messages: readonly Message[],
+	fromIndex: number,
+	pinned: ReadonlySet<Message>,
+	room: number,
+	fitWholeContext: boolean,
+	options: CompactionOptions,
+): Message[] | undefined {
+	const countTokens = options.countTokens ?? estimateTokens;
+	const estimate = (items: readonly Message[]) =>
+		estimateTotalTokens(items, { ...options, excludeOpaqueReasoning: true });
+	const relevant = fitWholeContext
+		? messages
+		: messages.filter((message, index) => index >= fromIndex || pinned.has(message));
+	const initial = estimate(relevant);
+	if (fitWholeContext ? initial <= room : initial < room) return [...messages];
+
+	const candidates: Array<{ index: number; message: ToolResultMessage }> = [];
+	for (let index = Math.max(0, fromIndex); index < messages.length; index++) {
+		const message = messages[index]!;
+		if (message.role !== 'toolResult' || pinned.has(message) || isProtectedToolResult(message)) continue;
+		candidates.push({ index, message });
+	}
+	if (candidates.length === 0) return undefined;
+
+	for (const previewChars of EMERGENCY_PRUNE_PREVIEWS) {
+		const pruned = candidates.flatMap(({ index, message }) => {
+			const next = pruneToolResult(message, countTokens, 0, previewChars, EMERGENCY_PRUNE_MARKER);
+			return next ? [{ index, message: next.message, saved: next.saved }] : [];
+		});
+		pruned.sort((left, right) => right.saved - left.saved);
+		const replacements = new Map<number, Message>();
+		let saved = 0;
+		for (const candidate of pruned) {
+			replacements.set(candidate.index, candidate.message);
+			saved += candidate.saved;
+			const remaining = initial - saved;
+			if (fitWholeContext ? remaining <= room : remaining < room) {
+				return messages.map((message, index) => replacements.get(index) ?? message);
+			}
+		}
+	}
+	return undefined;
 }
 
 function fingerprint(messages: readonly Message[]): string {
@@ -489,46 +699,62 @@ export function createTransformContextFn(
 			const estimate = (items: readonly Message[]) => estimateTotalTokens(items, { ...options, excludeOpaqueReasoning: true });
 			const original = estimate(active);
 			if (Math.max(original, latestProviderPromptTokens(newMessages) - fixed) <= room) return active;
-			if (active.length < 2) throw new Error('Latest message exceeds available context after reserving fixed inputs and reply space');
+			let working = active;
 			const keepRecentTokens = Math.min(budget.keepRecentTokens, Math.max(1, Math.floor(room * 0.7)));
-			let cut = findCompactionCutPoint(active, keepRecentTokens, options);
-			const pinned = pinnedMessages(active, options.pinned);
-			const availableAt = (index: number) => room - estimate(active.filter((message, i) => i >= index || pinned.has(message)));
-			let available = availableAt(cut);
+			let cut = findCompactionCutPoint(working, keepRecentTokens, options);
+			const pinned = pinnedMessages(working, options.pinned);
+			const availableAt = (items: readonly Message[], index: number) =>
+				room - estimate(items.filter((message, i) => i >= index || pinned.has(message)));
+			let available = availableAt(working, cut);
 			// A single large result can exceed the recent-history target. Retry once
 			// with only the final group and pinned facts protected from summarization.
-			if (available <= 0 && active.length > 1) {
-				cut = safeTailStart(active, active.length - 1);
-				available = availableAt(cut);
+			if (available <= 0 && working.length > 1) {
+				cut = safeTailStart(working, working.length - 1);
+				available = availableAt(working, cut);
 			}
-			if (available <= 0) throw new Error('Pinned messages and recent history exceed compaction threshold');
-			if (cut <= 0 || cut >= active.length) return active;
-			const prefix = active.slice(0, cut);
-			const keep = new Set(prefix.filter(message => pinned.has(message)));
-			const earlier = prefix.filter(message => !keep.has(message));
-			if (!earlier.length) throw new Error('No unpinned messages available for compaction');
+			if (available <= 0 && options.pruneToolOutputs !== false) {
+				const rescued = planEmergencyPrune(working, cut, pinned, room, cut <= 0, options);
+				if (rescued) {
+					working = rescued;
+					available = availableAt(working, cut);
+				}
+			}
 			let reduced: Message[] | undefined;
-			if (options.pruneToolOutputs !== false) {
-				const pruned = active.map((message, i) => i < cut && !keep.has(message) ? prune(message) : message);
-				const size = estimate(pruned);
-				if (size <= room && size < original) reduced = pruned;
-			}
-			if (!reduced) {
-				const model = options.summaryModel ?? info.sessionModel ?? {
-					id: info.model, name: info.model, provider: info.provider, api: info.api ?? info.provider,
-					headers: info.headers, baseUrl: info.baseUrl,
-				};
-				const request: SummaryRequest = {
-					messages: earlier, signal, maxTokens: Math.min(budget.summaryMaxTokens, available),
-					prompt: buildCompactionPrompt(options.pruneToolOutputs === false ? earlier : earlier.map(prune)),
-				};
-				const summary = await generateSummary(request, model, getApiKey, options);
-				if (signal?.aborted) return active;
-				if ((options.countTokens ?? estimateTokens)(summary) > request.maxTokens) throw new Error('Summary exceeded its output budget');
-				reduced = replacePrefix(active, cut, summary, keep, options);
-				const size = estimate(reduced);
-				if (size >= original) throw new Error('Summary did not reduce the working context');
-				if (size > room) throw new Error('Summary and retained history exceed compaction threshold');
+			if (cut <= 0) {
+				const size = estimate(working);
+				if (size <= room && size < original) reduced = working;
+				else throw new Error('Latest message exceeds available context after reserving fixed inputs and reply space');
+			} else {
+				if (available <= 0) throw new Error('Pinned messages and recent history exceed compaction threshold');
+				if (cut >= working.length) throw new Error('No messages available for compaction');
+				const prefix = working.slice(0, cut);
+				const keep = new Set(prefix.filter(message => pinned.has(message)));
+				const earlier = prefix.filter(message => !keep.has(message));
+				if (!earlier.length) throw new Error('No unpinned messages available for compaction');
+				const prunePlan = options.pruneToolOutputs === false
+					? undefined
+					: planCacheAwarePrune(working, cut, keep, options, room);
+				if (prunePlan) {
+					const size = estimate(prunePlan.messages);
+					if (size <= room && size < original) reduced = prunePlan.messages;
+				}
+				if (!reduced) {
+					const model = options.summaryModel ?? info.sessionModel ?? {
+						id: info.model, name: info.model, provider: info.provider, api: info.api ?? info.provider,
+						headers: info.headers, baseUrl: info.baseUrl,
+					};
+					const request: SummaryRequest = {
+						messages: earlier, signal, maxTokens: Math.min(budget.summaryMaxTokens, available),
+						prompt: buildCompactionPrompt(pruneMessagesForSummary(earlier, options)),
+					};
+					const summary = await generateSummary(request, model, getApiKey, options);
+					if (signal?.aborted) return active;
+					if ((options.countTokens ?? estimateTokens)(summary) > request.maxTokens) throw new Error('Summary exceeded its output budget');
+					reduced = replacePrefix(working, cut, summary, keep, options);
+					const size = estimate(reduced);
+					if (size >= original) throw new Error('Summary did not reduce the working context');
+					if (size > room) throw new Error('Summary and retained history exceed compaction threshold');
+				}
 			}
 			cached = { source: [...messages], messages: reduced };
 			active = reduced;

@@ -1,11 +1,17 @@
 import { z } from 'zod';
 import type { SpectraTool } from './types.js';
-import { searchErrorResult, searchResultDetails, textResult } from './utils.js';
+import { boundSearchResult, searchErrorResult, searchResultDetails, textResult } from './utils.js';
 import { discoverFiles, type SearchServiceOptions } from '../services/search.js';
 
-function positiveLimit(value: number | undefined, fallback: number): number {
-	if (value === undefined || !Number.isFinite(value) || value <= 0) return fallback;
-	return Math.max(1, Math.floor(value));
+const DEFAULT_GLOB_RESULTS = 100;
+const MAX_GLOB_RESULTS = 200;
+
+function boundedLimit(value: number | undefined): { limit: number; requested?: number } {
+	if (value === undefined || !Number.isFinite(value) || value <= 0) return { limit: DEFAULT_GLOB_RESULTS };
+	const requested = Math.max(1, Math.floor(value));
+	return requested > MAX_GLOB_RESULTS
+		? { limit: MAX_GLOB_RESULTS, requested }
+		: { limit: requested };
 }
 
 export function createGlobTool(cwd: string = process.cwd(), searchOptions: SearchServiceOptions = {}): SpectraTool {
@@ -13,7 +19,7 @@ export function createGlobTool(cwd: string = process.cwd(), searchOptions: Searc
 		name: 'glob',
 		capabilities: { reads: true, writes: false },
 		description: `Find files matching a glob pattern.
-Uses Branchcut, preferring the native @branchcut/node binding when available and otherwise the bundled Branchcut CLI.
+Uses Branchcut when available, preferring the native @branchcut/node binding and otherwise the bundled CLI. Falls back to ripgrep when Branchcut is unavailable or fails.
 Supports common glob patterns like **/*.ts, src/**/*.css, etc.
 Includes hidden files, honors .gitignore/.ignore rules, and skips .git.
 Results are limited to prevent overwhelming output.`,
@@ -24,7 +30,7 @@ Results are limited to prevent overwhelming output.`,
 			maxResults: z.number().optional().describe('Maximum number of results to return'),
 		}),
 		execute: async ({ pattern, path, maxResults }, ctx) => {
-			const limit = positiveLimit(maxResults, 100);
+			const { limit, requested } = boundedLimit(maxResults);
 			try {
 				const result = await discoverFiles({
 					cwd,
@@ -39,9 +45,12 @@ Results are limited to prevent overwhelming output.`,
 				});
 				if (result.files.length === 0) return textResult('No files matched the pattern.', details);
 				const suffix = result.truncated ? `\n... (${result.total} results, truncated at ${limit})` : '';
-				return textResult(result.files.join('\n') + suffix, details);
+				const clampNote = result.truncated && requested !== undefined
+					? `\n... (requested ${requested} results; limit capped at ${limit})`
+					: '';
+				return boundSearchResult(textResult(result.files.join('\n') + suffix + clampNote, details), cwd);
 			} catch (err: unknown) {
-				return searchErrorResult(err, 'Glob search failed');
+				return boundSearchResult(searchErrorResult(err, 'Glob search failed'), cwd);
 			}
 		},
 	};

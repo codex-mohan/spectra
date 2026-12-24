@@ -1,6 +1,9 @@
 import type { ToolResult } from '@mohanscodex/spectra-agent';
-import { spawn } from 'child_process';
+import { join } from 'node:path';
 import { SearchError, selectionDetails, type BackendSelection } from '../services/search.js';
+import { DEFAULT_OUTPUT_TRUNCATE_BYTES, spillToolOutput } from '../security/output-guard.js';
+
+export { spawnRg, type RgResult } from '../services/ripgrep.js';
 
 export function textResult<TDetails = unknown>(text: string, details?: TDetails): ToolResult<TDetails> {
 	return {
@@ -45,42 +48,13 @@ export function searchErrorResult(error: unknown, fallbackPrefix: string): ToolR
 	return errorResult(`${fallbackPrefix}: ${message}`, { error: 'SEARCH_FAILED' });
 }
 
-export interface RgResult {
-	stdout: string;
-	stderr: string;
-	code: number;
-}
-
-export function spawnRg(args: string[], cwd?: string): Promise<RgResult> {
-	return new Promise((resolve, reject) => {
-		const binary = process.platform === 'win32' ? 'rg.exe' : 'rg';
-
-		const proc = spawn(binary, args, {
-			cwd,
-			stdio: ['ignore', 'pipe', 'pipe'],
-			windowsHide: true,
-		});
-
-		let stdout = '';
-		let stderr = '';
-
-		proc.stdout.on('data', (chunk: Buffer) => {
-			stdout += chunk.toString('utf-8');
-		});
-		proc.stderr.on('data', (chunk: Buffer) => {
-			stderr += chunk.toString('utf-8');
-		});
-
-		proc.on('error', (err: NodeJS.ErrnoException) => {
-			if (err.code === 'ENOENT') {
-				reject(new Error('RIPGREP_NOT_FOUND'));
-			} else {
-				reject(err);
-			}
-		});
-
-		proc.on('exit', (code) => {
-			resolve({ stdout: stdout.trim(), stderr: stderr.trim(), code: code ?? 1 });
-		});
+export async function boundSearchResult<TDetails>(
+	result: ToolResult<TDetails>,
+	cwd: string,
+): Promise<ToolResult<TDetails>> {
+	const bounded = await spillToolOutput(result, {
+		truncateBytes: DEFAULT_OUTPUT_TRUNCATE_BYTES,
+		artifactDir: join(cwd, '.spectra', 'artifacts'),
 	});
+	return bounded.result as ToolResult<TDetails>;
 }

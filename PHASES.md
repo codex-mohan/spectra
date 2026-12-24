@@ -59,7 +59,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | 9D | Reproducible benchmark baseline | L | done | 9B |
 | 9E | Branchcut native search | L | done | 9D |
 | 9F | Standalone distribution and signed releases | L | planned | 9E |
-| 10 | Context engineering and local models | L | planned | 9 |
+| 10 | Context engineering and local models | L | in progress | 9 |
 | 11 | Verification and failure recovery | L | planned | 10 |
 | 12 | Model-specific harness optimization | M | planned | 11 |
 | 13 | SDK developer experience and integration review | L | planned | 12, SDK-1 through SDK-5 |
@@ -899,6 +899,8 @@ Run Windows and POSIX fixtures covering hidden files, ignored paths, Unicode, re
 
 **Evidence (2026-12-24).** `glob` prefers `@branchcut/node` 0.4.0 and falls back explicitly to the Branchcut 0.4.0 CLI; `grep` uses the unified Branchcut 0.4.0 CLI JSONL path. Windows and Linux fixtures passed for hidden files, `.gitignore`/`.ignore`, Unicode paths, regex, context records, no matches, traversal errors and cancellation; both fixtures also passed with `rg` removed from `PATH`. `benchmarks/search-parity.ts` confirmed identical sorted file lists and matches across legacy `rg`, native discovery plus CLI grep, and CLI discovery plus CLI grep (1,202 files, 5 matches, 2 calls, about 25.6k estimated output tokens); timings and method are recorded in [Search](docs/features/search.md#backend-parity-comparison). The 9D smoke baseline was rechecked with the rebuilt 9E and Branchcut 0.4.0 Linux binaries. Packaging the Branchcut CLI and `@branchcut/node` into release artifacts remains in Phase 9F.
 
+**Reliability fallback.** `glob` and `grep` keep Branchcut as the primary backend and retain the previous ripgrep path when Branchcut native or CLI execution is unavailable, malformed or fails. Cancellation and invalid-request errors do not invoke the fallback.
+
 ---
 
 ## Phase 9F — Standalone distribution and signed releases
@@ -934,6 +936,11 @@ Fit useful work into limited context windows.
 1. Budget instructions, tool schemas, memory, history, outputs and reply reserve together. Separate always-on tools from gated tools. Test BM25 discovery and activation against the full tool set without changing permissions.
 2. Prune old output asynchronously. Protect skill results and the recent 40K tokens where the window permits. Scale protection to smaller windows, preserve tool pairs, deduplicate unchanged reads and refresh stale content.
 3. Preserve outstanding tasks through incremental summaries. Resume unfinished work once after successful compaction when appropriate. Bound overflow retries and measure cache reuse.
+
+### Delivered so far
+
+- Cache-aware tool-output pruning now runs only inside pressure-triggered compaction. It protects recent tool output and protected skill results, scales the 40K/20K pruning thresholds for smaller windows, requires meaningful savings before committing a prune-only reduction, preserves tool-call/result pairs, limits warm-cache rewrites to a small suffix unless the cache is cold, and rescues an oversized newest tool result in place. `read`, `glob`, and `grep` self-bound to a 50 KiB inline budget with artifact recovery and capped result counts.
+- Unified budget accounting, tool discovery, duplicate-read elision, stale-read refresh, incremental summaries and continuation are still pending.
 
 ### Acceptance
 

@@ -33,7 +33,7 @@ import { filterToolsByAgent } from '../agents/index.js';
 import type { AgentRegistryConfig } from '../agents/registry.js';
 import type { SessionStore } from '../services/session-store.js';
 import { join, resolve } from 'path';
-import { guardToolOutput } from '../security/output-guard.js';
+import { DEFAULT_OUTPUT_TRUNCATE_BYTES, guardToolOutput } from '../security/output-guard.js';
 
 import { ReadSnapshotStore } from './read-snapshots.js';
 export { type SpectraTool } from './types.js';
@@ -328,7 +328,7 @@ function withOutputGuard(tool: AgentTool, cwd = process.cwd()): AgentTool {
 			const bloat = loadConfig(cwd).safety?.outputBloat;
 			if (bloat?.truncateBytes === 0) return result;
 			return (await guardToolOutput(tool.name, result, {
-				truncateBytes: bloat?.truncateBytes ?? 200_000,
+				truncateBytes: bloat?.truncateBytes ?? DEFAULT_OUTPUT_TRUNCATE_BYTES,
 				artifactDir: join(cwd, '.spectra', 'artifacts'),
 			})).result;
 		},
@@ -362,7 +362,7 @@ export function spectraToolToAgentTool(specTool: SpectraTool, security?: Securit
 			const bloat = loadConfig(cwd).safety?.outputBloat;
 			if (bloat?.truncateBytes !== 0) {
 				result = (await guardToolOutput(specTool.name, result, {
-					truncateBytes: bloat?.truncateBytes ?? 200_000,
+					truncateBytes: bloat?.truncateBytes ?? DEFAULT_OUTPUT_TRUNCATE_BYTES,
 					artifactDir: join(cwd, '.spectra', 'artifacts'),
 				})).result;
 			}

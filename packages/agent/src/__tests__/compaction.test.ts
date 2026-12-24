@@ -64,12 +64,125 @@ describe('agent compaction', () => {
 	it('prunes old output before summarization while keeping artifact references', async () => {
 		const large: ToolResultMessage = { ...result, content: [{ type: 'text', text: 'x'.repeat(8000) + ' artifact://ref' }] };
 		const summarize = vi.fn(() => 'reduced');
-		const output = await compact({ summarize })([call, large, latest]);
+		const output = await compact({ summarize, pruneProtectTokens: 0 })([call, large, latest]);
 		expect(output[0]).toBe(call);
+		expect(output[1]).toMatchObject({ toolCallId: 'first' });
 		expect(JSON.stringify(output[1])).toContain('artifact://ref');
 		expect(estimateTotalTokens(output)).toBeLessThan(819);
 		expect(summarize).not.toHaveBeenCalled();
 		expect(estimateTotalTokens([large])).toBeGreaterThan(819);
+	});
+
+	it('protects recent tool output before a prune-only reduction', async () => {
+		const large: ToolResultMessage = { ...result, content: [{ type: 'text', text: 'x'.repeat(8000) + ' artifact://ref' }] };
+		const summarize = vi.fn(() => 'reduced');
+		const output = await compact({ summarize })([call, large, latest]);
+		expect(summarize).toHaveBeenCalledOnce();
+		expect(output[0].content).toContain('reduced');
+	});
+
+	it('uses the warm-cache suffix guard and prunes once the cache is cold', async () => {
+		const wideModel: Model = { ...model, contextWindow: 32_768 };
+		const large: ToolResultMessage = { ...result, content: [{ type: 'text', text: 'x'.repeat(80_000) + ' artifact://ref' }] };
+		const suffix = user('m'.repeat(36_000));
+		const summarize = vi.fn(() => 'summary');
+		const transform = (messages: Message[]) =>
+			createAgentCompaction({
+				summarize,
+				keepRecentTokens: 1,
+				pruneProtectTokens: 0,
+				pruneMinimumSavings: 0,
+				pruneCacheWarmTokens: 8_000,
+				pruneCacheIdleMs: 90 * 60_000,
+			}, () => wideModel, () => undefined)(messages);
+
+		suffix.timestamp = Date.now();
+		const warmOutput = await transform([call, large, suffix]);
+		expect(summarize).toHaveBeenCalledOnce();
+		expect(warmOutput[0].content).toContain('summary');
+
+		const coldSuffix = { ...suffix, timestamp: Date.now() - 91 * 60_000 };
+		const coldOutput = await transform([call, large, coldSuffix]);
+		expect(summarize).toHaveBeenCalledOnce();
+		expect(JSON.stringify(coldOutput)).toContain('[Earlier tool output abbreviated]');
+		expect(JSON.stringify(coldOutput)).toContain('artifact://ref');
+	});
+
+	it('keeps protected skill results out of prune-only reduction', async () => {
+		const largeText = 'x'.repeat(8000) + ' artifact://ref';
+		const protectedResults: ToolResultMessage[] = [
+			{ ...result, toolName: 'skill', content: [{ type: 'text', text: largeText }] },
+			{ ...result, toolName: 'read', content: [{ type: 'text', text: `[skill://test | text/markdown | immutable]\n${largeText}` }] },
+		];
+		for (const protectedResult of protectedResults) {
+			const summarize = vi.fn(() => 'summary');
+			const output = await compact({
+				summarize,
+				pruneProtectTokens: 0,
+				pruneMinimumSavings: 0,
+			})([call, protectedResult, latest]);
+			expect(summarize).toHaveBeenCalledOnce();
+			expect(output[0].content).toContain('summary');
+		}
+	});
+
+	it('requires enough estimated savings before committing a prune-only reduction', async () => {
+		const large: ToolResultMessage = { ...result, content: [{ type: 'text', text: 'x'.repeat(8000) + ' artifact://ref' }] };
+		const summarize = vi.fn(() => 'summary');
+		const output = await compact({
+			summarize,
+			pruneProtectTokens: 0,
+			pruneMinimumSavings: 10_000,
+		})([call, large, latest]);
+		expect(summarize).toHaveBeenCalledOnce();
+		expect(output[0].content).toContain('summary');
+	});
+
+	it('rescues an oversized newest tool result while preserving its call and artifact reference', async () => {
+		const large: ToolResultMessage = {
+			...result,
+			content: [{ type: 'text', text: 'x'.repeat(8000) + '\nartifact://ref' }],
+		};
+		const summarize = vi.fn(() => 'summary');
+		const history: Message[] = [user('start'), call, large];
+		const output = await compact({ summarize })(history);
+		expect(summarize).toHaveBeenCalledOnce();
+		expect(output[1]).toBe(call);
+		expect(output[2]).toMatchObject({ role: 'toolResult', toolCallId: 'first', toolName: 'read' });
+		expect(JSON.stringify(output[2])).toContain('artifact://ref');
+		expect(JSON.stringify(output[2])).toContain('[Tool output abbreviated to fit the context window]');
+		expect(estimateTotalTokens(output)).toBeLessThan(estimateTotalTokens(history));
+		expect(estimateTotalTokens(output)).toBeLessThanOrEqual(819);
+	});
+
+	it('prunes a tool-only tail without forcing a summary', async () => {
+		const large: ToolResultMessage = {
+			...result,
+			content: [{ type: 'text', text: 'x'.repeat(8000) + ' artifact://ref' }],
+		};
+		const summarize = vi.fn(() => 'summary');
+		const output = await compact({ summarize })([call, large]);
+		expect(summarize).not.toHaveBeenCalled();
+		expect(output[0]).toBe(call);
+		expect(output[1]).toMatchObject({ role: 'toolResult', toolCallId: 'first' });
+		expect(JSON.stringify(output[1])).toContain('artifact://ref');
+		expect(estimateTotalTokens(output)).toBeLessThanOrEqual(819);
+	});
+
+	it('does not rescue protected skill or error results that exceed the context', async () => {
+		const protectedResults: ToolResultMessage[] = [
+			{ ...result, toolName: 'skill', content: [{ type: 'text', text: 'x'.repeat(8000) + ' artifact://ref' }] },
+			{ ...result, isError: true, content: [{ type: 'text', text: 'x'.repeat(8000) + ' artifact://ref' }] },
+		];
+		for (const protectedResult of protectedResults) {
+			const summarize = vi.fn(() => 'summary');
+			const onError = vi.fn();
+			const history: Message[] = [call, protectedResult];
+			const output = await compact({ summarize, onError })(history);
+			expect(output).toBe(history);
+			expect(onError).toHaveBeenCalledOnce();
+			expect(summarize).not.toHaveBeenCalled();
+		}
 	});
 
 	it('keeps source on failed or oversized summaries and missing credentials', async () => {

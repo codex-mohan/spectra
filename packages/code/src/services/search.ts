@@ -3,6 +3,12 @@ import { accessSync, constants, existsSync, statSync } from 'fs';
 import { dirname, join, resolve } from 'path';
 import { StringDecoder } from 'string_decoder';
 import { fileURLToPath, pathToFileURL } from 'url';
+import {
+	RipgrepCancelledError,
+	RipgrepNotFoundError,
+	defaultRipgrepCommand,
+	runRipgrep,
+} from './ripgrep.js';
 
 export const BRANCHCUT_PATH_ENV = 'SPECTRA_BRANCHCUT_PATH';
 export const BRANCHCUT_NODE_PATH_ENV = 'SPECTRA_BRANCHCUT_NODE_PATH';
@@ -11,7 +17,7 @@ const GIT_EXCLUDE_GLOB = '**/.git/**';
 const GIT_EXCLUDE_PATTERNS = [GIT_EXCLUDE_GLOB];
 const MAX_STDERR_CHARS = 64_000;
 
-export type SearchBackend = 'branchcut-native' | 'branchcut-cli';
+export type SearchBackend = 'branchcut-native' | 'branchcut-cli' | 'ripgrep';
 
 export type SearchErrorCode =
 	| 'SEARCH_BACKEND_MISSING'
@@ -44,6 +50,12 @@ export interface SearchServiceOptions {
 	spawnProcess?: typeof spawn;
 	/** Set false to use the Branchcut CLI even when @branchcut/node is available. */
 	preferNative?: boolean;
+	/** Explicit ripgrep executable path. Defaults to rg / rg.exe on PATH. */
+	ripgrepPath?: string;
+	/** Inject a ripgrep child_process.spawn implementation in tests. */
+	ripgrepSpawnProcess?: typeof spawn;
+	/** Set false to disable the ripgrep fallback after Branchcut failures. */
+	ripgrepFallback?: boolean;
 }
 
 export interface FileDiscoveryRequest {
@@ -507,6 +519,188 @@ function nativeSuccessSelection(moduleId: string | undefined, reason: string | u
 	};
 }
 
+function canFallbackToRipgrep(error: unknown): boolean {
+	if (!(error instanceof SearchError)) return true;
+	return error.code !== 'SEARCH_CANCELLED' && error.code !== 'SEARCH_INVALID_REQUEST';
+}
+
+function resolveRipgrepCommand(options: SearchServiceOptions): string {
+	const env = options.env ?? process.env;
+	return options.ripgrepPath ?? env.SPECTRA_RIPGREP_PATH ?? defaultRipgrepCommand(options.platform ?? process.platform);
+}
+
+function branchcutFailureMessage(error: unknown): string {
+	if (error instanceof SearchError) return `${error.code}: ${error.message}`;
+	return conciseMessage(error);
+}
+
+function ripgrepSelection(command: string, branchcutError: unknown): BackendSelection {
+	const fallbackFrom = branchcutError instanceof SearchError
+		? branchcutError.backend
+		: undefined;
+	const fallbackReason = branchcutFailureMessage(branchcutError);
+	return {
+		backend: 'ripgrep',
+		reason: `Ripgrep fallback selected after Branchcut failure (${fallbackReason})`,
+		binaryPath: command,
+		fallbackFrom: fallbackFrom ?? 'branchcut-cli',
+		fallbackReason,
+	};
+}
+
+function ripgrepFallbackError(
+	error: unknown,
+	command: string,
+	selection: BackendSelection,
+	branchcutError: unknown,
+	signal?: AbortSignal,
+): SearchError {
+	if (signal?.aborted || error instanceof RipgrepCancelledError) return cancelledError(selection);
+	const branchcutReason = branchcutFailureMessage(branchcutError);
+	if (error instanceof RipgrepNotFoundError) {
+		const attemptedPaths = [
+			...(branchcutError instanceof SearchError ? branchcutError.attemptedPaths ?? [] : []),
+			command,
+		];
+		return new SearchError(
+			'SEARCH_BACKEND_MISSING',
+			`Branchcut failed (${branchcutReason}). Ripgrep fallback "${command}" is unavailable. Install ripgrep or configure a working Branchcut backend.`,
+			{ backend: 'ripgrep', selection, attemptedPaths, cause: error },
+		);
+	}
+	if (error instanceof SearchError) return error;
+	return new SearchError(
+		'SEARCH_TRAVERSAL_ERROR',
+		`Ripgrep fallback failed (${conciseMessage(error)}) after Branchcut failure (${branchcutReason}).`,
+		{ backend: 'ripgrep', selection, cause: error },
+	);
+}
+
+async function discoverFilesWithRipgrep(
+	request: FileDiscoveryRequest,
+	options: SearchServiceOptions,
+	branchcutError: unknown,
+): Promise<FileDiscoveryResult> {
+	const searchDir = resolveSearchDir(request.cwd, request.path);
+	const limit = normalizeLimit(request.maxResults);
+	const command = resolveRipgrepCommand(options);
+	const selection = ripgrepSelection(command, branchcutError);
+	const args = [
+		'--no-config',
+		'--files',
+		'--hidden',
+		'--glob=!.git/*',
+		`--glob=${request.pattern}`,
+		searchDir,
+	];
+	try {
+		const result = await runRipgrep(args, {
+			command,
+			signal: request.signal,
+			spawnProcess: options.ripgrepSpawnProcess,
+		});
+		if (result.code > 1) {
+			throw new SearchError(
+				'SEARCH_TRAVERSAL_ERROR',
+				`ripgrep exited with code ${result.code}${result.stderr ? `: ${result.stderr}` : ''}`,
+				{ backend: 'ripgrep', selection },
+			);
+		}
+		const files = result.stdout
+			.split(/\r?\n/)
+			.map(line => line.trim())
+			.filter(Boolean)
+			.map(file => resolve(searchDir, file));
+		return finalizeFiles(files, limit, selection);
+	} catch (error) {
+		throw ripgrepFallbackError(error, command, selection, branchcutError, request.signal);
+	}
+}
+
+async function searchContentWithRipgrep(
+	request: ContentSearchRequest,
+	options: SearchServiceOptions,
+	branchcutError: unknown,
+): Promise<ContentSearchResult> {
+	const searchDir = resolveSearchDir(request.cwd, request.path);
+	const limit = normalizeLimit(request.maxResults);
+	const context = normalizeContext(request.context);
+	const command = resolveRipgrepCommand(options);
+	const selection = ripgrepSelection(command, branchcutError);
+	const args = [
+		'-n',
+		'--no-heading',
+		'--hidden',
+		'--no-config',
+		'--glob=!.git/*',
+	];
+	if (limit !== undefined) args.push(`--max-count=${limit}`);
+	if (request.include) args.push(`--glob=${request.include}`);
+	if (context > 0) args.push('-C', String(context));
+	args.push('--', request.pattern, searchDir);
+
+	try {
+		const result = await runRipgrep(args, {
+			command,
+			signal: request.signal,
+			spawnProcess: options.ripgrepSpawnProcess,
+		});
+		if (result.code > 1) {
+			throw new SearchError(
+				'SEARCH_TRAVERSAL_ERROR',
+				`ripgrep exited with code ${result.code}${result.stderr ? `: ${result.stderr}` : ''}`,
+				{ backend: 'ripgrep', selection },
+			);
+		}
+
+		const matches: ContentMatch[] = [];
+		for (const line of result.stdout.split(/\r?\n/)) {
+			if (!line) continue;
+			const parsed = /^(.+?)([:-])(\d+)\2(.*)$/.exec(line);
+			if (!parsed) continue;
+			matches.push({
+				path: resolve(searchDir, parsed[1]!),
+				line: Number(parsed[3]),
+				column: 1,
+				text: parsed[4]!,
+				kind: parsed[2] === ':' ? 'match' : 'context',
+			});
+		}
+		matches.sort((a, b) => {
+			const byPath = compareStrings(a.path, b.path);
+			if (byPath !== 0) return byPath;
+			if (a.line !== b.line) return a.line - b.line;
+			return a.column - b.column;
+		});
+		const total = matches.reduce((count, match) => count + (match.kind === 'match' ? 1 : 0), 0);
+		const truncated = limit !== undefined && total > limit;
+		let returned = matches;
+		if (truncated && limit !== undefined) {
+			let seenMatches = 0;
+			let end = matches.length;
+			for (let index = 0; index < matches.length; index++) {
+				const match = matches[index]!;
+				if (match.kind === 'match') {
+					if (seenMatches === limit) {
+						end = index;
+						break;
+					}
+					seenMatches++;
+				}
+			}
+			returned = matches.slice(0, end);
+		}
+		return {
+			matches: returned,
+			total,
+			truncated,
+			selection,
+		};
+	} catch (error) {
+		throw ripgrepFallbackError(error, command, selection, branchcutError, request.signal);
+	}
+}
+
 export async function discoverFiles(
 	request: FileDiscoveryRequest,
 	options: SearchServiceOptions = {},
@@ -519,103 +713,113 @@ export async function discoverFiles(
 	const preferNative = options.preferNative !== false;
 	const platform = options.platform ?? process.platform;
 
-	let nativeReason: string | undefined;
-	let nativeModuleId: string | undefined;
+	let branchcutError: unknown;
+	try {
+		let nativeReason: string | undefined;
+		let nativeModuleId: string | undefined;
 
-	if (preferNative) {
-		const native = await resolveNativeQuery(options);
-		if (native.ok && native.ctor) {
-			const ctor = native.ctor;
-			nativeModuleId = native.moduleId;
-			let yielded = 0;
-			try {
-				const query = new ctor({
-					globs: [normalizedPattern],
-					exclude: GIT_EXCLUDE_PATTERNS,
-					hidden: true,
-					ignore: true,
-				});
-				const files: string[] = [];
-				for await (const entry of query.search(searchDir, { signal: request.signal })) {
-					if (request.signal?.aborted) throw cancelledError();
-					const relativePath = nativePathToString(entry, platform);
-					if (relativePath === undefined) {
-						throw new Error('native Query yielded a non-path value');
-					}
-					yielded++;
-					files.push(resolve(searchDir, relativePath));
-				}
-				const selection = nativeSuccessSelection(nativeModuleId, native.reason);
-				return finalizeFiles(files, limit, selection);
-			} catch (error) {
-				if (error instanceof SearchError && error.code === 'SEARCH_CANCELLED') throw error;
-				if (request.signal?.aborted || isAbortLikeError(error)) throw cancelledError();
-				const message = conciseMessage(error);
-				if (yielded === 0) {
-					nativeReason = `native-failed: ${message}`;
-				} else {
-					const selection = nativeSuccessSelection(nativeModuleId, native.reason);
-					throw new SearchError('SEARCH_TRAVERSAL_ERROR', `Branchcut native search failed: ${message}`, {
-						backend: 'branchcut-native',
-						selection,
-						cause: error,
+		if (preferNative) {
+			const native = await resolveNativeQuery(options);
+			if (native.ok && native.ctor) {
+				const ctor = native.ctor;
+				nativeModuleId = native.moduleId;
+				let yielded = 0;
+				try {
+					const query = new ctor({
+						globs: [normalizedPattern],
+						exclude: GIT_EXCLUDE_PATTERNS,
+						hidden: true,
+						ignore: true,
 					});
+					const files: string[] = [];
+					for await (const entry of query.search(searchDir, { signal: request.signal })) {
+						if (request.signal?.aborted) throw cancelledError();
+						const relativePath = nativePathToString(entry, platform);
+						if (relativePath === undefined) {
+							throw new Error('native Query yielded a non-path value');
+						}
+						yielded++;
+						files.push(resolve(searchDir, relativePath));
+					}
+					const selection = nativeSuccessSelection(nativeModuleId, native.reason);
+					return finalizeFiles(files, limit, selection);
+				} catch (error) {
+					if (error instanceof SearchError && error.code === 'SEARCH_CANCELLED') throw error;
+					if (request.signal?.aborted || isAbortLikeError(error)) throw cancelledError();
+					const message = conciseMessage(error);
+					if (yielded === 0) {
+						nativeReason = `native-failed: ${message}`;
+					} else {
+						const selection = nativeSuccessSelection(nativeModuleId, native.reason);
+						throw new SearchError('SEARCH_TRAVERSAL_ERROR', `Branchcut native search failed: ${message}`, {
+							backend: 'branchcut-native',
+							selection,
+							cause: error,
+						});
+					}
 				}
+			} else {
+				nativeReason = native.reason;
 			}
-		} else {
-			nativeReason = native.reason;
 		}
-	}
 
-	throwIfAborted(request.signal);
-	const cliSelectionBase = nativeFailureSelection(preferNative, nativeReason);
-	const binary = resolveBranchcutBinary(options);
-	if (!binary.path) {
-		const message = binary.overrideUsed
-			? `Branchcut binary not found at ${binary.attemptedPaths[0]}. Set ${BRANCHCUT_PATH_ENV} to a valid executable or place the packaged binary at packages/code/binaries/${binary.platformTag}/${binary.exeName}.`
-			: `Branchcut binary not found. Place the packaged binary at packages/code/binaries/${binary.platformTag}/${binary.exeName} (or next to the spectra executable) or set ${BRANCHCUT_PATH_ENV}.`;
-		throw new SearchError('SEARCH_BACKEND_MISSING', message, {
-			backend: 'branchcut-cli',
-			selection: cliSelectionBase,
-			attemptedPaths: binary.attemptedPaths,
-		});
-	}
+		throwIfAborted(request.signal);
+		const cliSelectionBase = nativeFailureSelection(preferNative, nativeReason);
+		const binary = resolveBranchcutBinary(options);
+		if (!binary.path) {
+			const message = binary.overrideUsed
+				? `Branchcut binary not found at ${binary.attemptedPaths[0]}. Set ${BRANCHCUT_PATH_ENV} to a valid executable or place the packaged binary at packages/code/binaries/${binary.platformTag}/${binary.exeName}.`
+				: `Branchcut binary not found. Place the packaged binary at packages/code/binaries/${binary.platformTag}/${binary.exeName} (or next to the spectra executable) or set ${BRANCHCUT_PATH_ENV}.`;
+			throw new SearchError('SEARCH_BACKEND_MISSING', message, {
+				backend: 'branchcut-cli',
+				selection: cliSelectionBase,
+				attemptedPaths: binary.attemptedPaths,
+			});
+		}
 
-	const selection: BackendSelection = {
-		...cliSelectionBase,
-		binaryPath: binary.path,
-	};
-	const args = [
-		'find',
-		'--json',
-		'--hidden',
-		'--ignore',
-		'--exclude',
-		GIT_EXCLUDE_GLOB,
-		'--glob',
-		normalizedPattern,
-		'--cwd',
-		searchDir,
-	];
-	const run = await runBranchcutJsonl(binary.path, args, request.signal, options, selection);
-	const errorRecords = collectErrorRecords(run.records);
-	if (errorRecords.length > 0) {
-		throw new SearchError('SEARCH_TRAVERSAL_ERROR', errorRecords.join('; '), {
-			backend: 'branchcut-cli',
-			selection,
-		});
-	}
-	const files: string[] = [];
-	for (const record of run.records) {
-		if (typeof record.path !== 'string') {
-			throw new SearchError('SEARCH_PROTOCOL_ERROR', 'Branchcut find JSONL record is missing a string path.', {
+		const selection: BackendSelection = {
+			...cliSelectionBase,
+			binaryPath: binary.path,
+		};
+		const args = [
+			'find',
+			'--json',
+			'--hidden',
+			'--ignore',
+			'--exclude',
+			GIT_EXCLUDE_GLOB,
+			'--glob',
+			normalizedPattern,
+			'--cwd',
+			searchDir,
+		];
+		const run = await runBranchcutJsonl(binary.path, args, request.signal, options, selection);
+		const errorRecords = collectErrorRecords(run.records);
+		if (errorRecords.length > 0) {
+			throw new SearchError('SEARCH_TRAVERSAL_ERROR', errorRecords.join('; '), {
 				backend: 'branchcut-cli',
 				selection,
 			});
 		}
-		files.push(resolve(searchDir, record.path));
+		const files: string[] = [];
+		for (const record of run.records) {
+			if (typeof record.path !== 'string') {
+				throw new SearchError('SEARCH_PROTOCOL_ERROR', 'Branchcut find JSONL record is missing a string path.', {
+					backend: 'branchcut-cli',
+					selection,
+				});
+			}
+			files.push(resolve(searchDir, record.path));
+		}
+		return finalizeFiles(files, limit, selection);
+	} catch (error) {
+		if (!canFallbackToRipgrep(error)) throw error;
+		branchcutError = error;
 	}
-	return finalizeFiles(files, limit, selection);
+
+	if (options.ripgrepFallback === false) throw branchcutError;
+	throwIfAborted(request.signal);
+	return discoverFilesWithRipgrep(request, options, branchcutError);
 }
 
 export async function searchContent(
@@ -629,83 +833,93 @@ export async function searchContent(
 	const limit = normalizeLimit(request.maxResults);
 	const context = normalizeContext(request.context);
 
-	const contentReason =
-		'native-unsupported: @branchcut/node Query lists file paths only and does not provide content search or line numbers';
-	const selectionBase: BackendSelection = {
-		backend: 'branchcut-cli',
-		reason: `Branchcut CLI selected explicitly as fallback (${contentReason})`,
-		fallbackFrom: 'branchcut-native',
-		fallbackReason: contentReason,
-	};
-	const binary = resolveBranchcutBinary(options);
-	if (!binary.path) {
-		const message = binary.overrideUsed
-			? `Branchcut binary not found at ${binary.attemptedPaths[0]}. Set ${BRANCHCUT_PATH_ENV} to a valid executable or place the packaged binary at packages/code/binaries/${binary.platformTag}/${binary.exeName}.`
-			: `Branchcut binary not found. Place the packaged binary at packages/code/binaries/${binary.platformTag}/${binary.exeName} (or next to the spectra executable) or set ${BRANCHCUT_PATH_ENV}.`;
-		throw new SearchError('SEARCH_BACKEND_MISSING', message, {
+	let branchcutError: unknown;
+	try {
+		const contentReason =
+			'native-unsupported: @branchcut/node Query lists file paths only and does not provide content search or line numbers';
+		const selectionBase: BackendSelection = {
 			backend: 'branchcut-cli',
-			selection: selectionBase,
-			attemptedPaths: binary.attemptedPaths,
-		});
-	}
-	const selection: BackendSelection = { ...selectionBase, binaryPath: binary.path };
+			reason: `Branchcut CLI selected explicitly as fallback (${contentReason})`,
+			fallbackFrom: 'branchcut-native',
+			fallbackReason: contentReason,
+		};
+		const binary = resolveBranchcutBinary(options);
+		if (!binary.path) {
+			const message = binary.overrideUsed
+				? `Branchcut binary not found at ${binary.attemptedPaths[0]}. Set ${BRANCHCUT_PATH_ENV} to a valid executable or place the packaged binary at packages/code/binaries/${binary.platformTag}/${binary.exeName}.`
+				: `Branchcut binary not found. Place the packaged binary at packages/code/binaries/${binary.platformTag}/${binary.exeName} (or next to the spectra executable) or set ${BRANCHCUT_PATH_ENV}.`;
+			throw new SearchError('SEARCH_BACKEND_MISSING', message, {
+				backend: 'branchcut-cli',
+				selection: selectionBase,
+				attemptedPaths: binary.attemptedPaths,
+			});
+		}
+		const selection: BackendSelection = { ...selectionBase, binaryPath: binary.path };
 
-	const args = ['grep', '--json', '-E', '--hidden', '--ignore', '--exclude', GIT_EXCLUDE_GLOB];
-	const filter = splitGlobFilter(request.include);
-	if (filter.include) args.push('--glob', filter.include);
-	if (filter.exclude) args.push('--exclude', filter.exclude);
-	if (limit !== undefined) args.push('--limit', String(limit));
-	if (context > 0) args.push('-C', String(context));
-	args.push('--cwd', searchDir, '-e', request.pattern);
+		const args = ['grep', '--json', '-E', '--hidden', '--ignore', '--exclude', GIT_EXCLUDE_GLOB];
+		const filter = splitGlobFilter(request.include);
+		if (filter.include) args.push('--glob', filter.include);
+		if (filter.exclude) args.push('--exclude', filter.exclude);
+		if (limit !== undefined) args.push('--limit', String(limit));
+		if (context > 0) args.push('-C', String(context));
+		args.push('--cwd', searchDir, '-e', request.pattern);
 
-	const run = await runBranchcutJsonl(binary.path, args, request.signal, options, selection);
-	const errorRecords = collectErrorRecords(run.records);
-	if (errorRecords.length > 0) {
-		throw new SearchError('SEARCH_TRAVERSAL_ERROR', errorRecords.join('; '), {
-			backend: 'branchcut-cli',
-			selection,
-		});
-	}
-
-	const matches: ContentMatch[] = [];
-	let matchCount = 0;
-	for (const record of run.records) {
-		const kind = record.kind;
-		if (kind !== 'match' && kind !== 'context') continue;
-		if (typeof record.path !== 'string' || typeof record.line !== 'number' || typeof record.text !== 'string') {
-			throw new SearchError('SEARCH_PROTOCOL_ERROR', 'Branchcut grep JSONL record is missing required match fields.', {
+		const run = await runBranchcutJsonl(binary.path, args, request.signal, options, selection);
+		const errorRecords = collectErrorRecords(run.records);
+		if (errorRecords.length > 0) {
+			throw new SearchError('SEARCH_TRAVERSAL_ERROR', errorRecords.join('; '), {
 				backend: 'branchcut-cli',
 				selection,
 			});
 		}
-		const match: ContentMatch = {
-			path: resolve(searchDir, record.path),
-			line: record.line,
-			column: typeof record.column === 'number' ? record.column : 1,
-			text: record.text,
-			kind,
-		};
-		if (Array.isArray(record.spans)) {
-			match.spans = record.spans as Array<{ start: number; end: number; pattern?: number }>;
+
+		const matches: ContentMatch[] = [];
+		let matchCount = 0;
+		for (const record of run.records) {
+			const kind = record.kind;
+			if (kind !== 'match' && kind !== 'context') continue;
+			if (typeof record.path !== 'string' || typeof record.line !== 'number' || typeof record.text !== 'string') {
+				throw new SearchError('SEARCH_PROTOCOL_ERROR', 'Branchcut grep JSONL record is missing required match fields.', {
+					backend: 'branchcut-cli',
+					selection,
+				});
+			}
+			const match: ContentMatch = {
+				path: resolve(searchDir, record.path),
+				line: record.line,
+				column: typeof record.column === 'number' ? record.column : 1,
+				text: record.text,
+				kind,
+			};
+			if (Array.isArray(record.spans)) {
+				match.spans = record.spans as Array<{ start: number; end: number; pattern?: number }>;
+			}
+			if (kind === 'match') matchCount++;
+			matches.push(match);
 		}
-		if (kind === 'match') matchCount++;
-		matches.push(match);
+
+		matches.sort((a, b) => {
+			const byPath = compareStrings(a.path, b.path);
+			if (byPath !== 0) return byPath;
+			if (a.line !== b.line) return a.line - b.line;
+			return a.column - b.column;
+		});
+
+		const truncated = limit !== undefined && matchCount >= limit;
+		return {
+			matches,
+			total: matchCount,
+			truncated,
+			selection,
+		};
+	} catch (error) {
+		if (!canFallbackToRipgrep(error)) throw error;
+		branchcutError = error;
 	}
 
-	matches.sort((a, b) => {
-		const byPath = compareStrings(a.path, b.path);
-		if (byPath !== 0) return byPath;
-		if (a.line !== b.line) return a.line - b.line;
-		return a.column - b.column;
-	});
-
-	const truncated = limit !== undefined && matchCount >= limit;
-	return {
-		matches,
-		total: matchCount,
-		truncated,
-		selection,
-	};
+	if (options.ripgrepFallback === false) throw branchcutError;
+	throwIfAborted(request.signal);
+	return searchContentWithRipgrep(request, options, branchcutError);
 }
 
 function collectErrorRecords(records: Record<string, unknown>[]): string[] {

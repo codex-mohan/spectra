@@ -100,7 +100,7 @@ export interface SafetyConfig {
 	outputBloat?: {
 		/** Emit a warning when a tool result reaches this many bytes. Default 50000. */
 		warnBytes?: number;
-		/** Spill and trim results above this many bytes. Default 200000; 0 disables. */
+		/** Spill and trim results above this many bytes. Default 51200; 0 disables. */
 		truncateBytes?: number;
 	};
 }

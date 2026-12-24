@@ -84,6 +84,42 @@ describe('unified read tool', () => {
 		expect(resultText(recovered)).toContain('30000:line-29999');
 	});
 
+	it('bounds oversized raw reads and stores the complete content in an artifact', async () => {
+		const cwd = await temporaryDirectory();
+		const content = 'x'.repeat(120_000);
+		await fs.writeFile(path.join(cwd, 'huge.txt'), content);
+		const tool = createReadTool({ cwd });
+		const result = await tool.execute({ path: 'huge.txt:raw' }, { toolCallId: 'raw-large' });
+		const text = resultText(result);
+		const artifactUri = /artifact:\/\/(\d+)/.exec(text);
+		expect(artifactUri).toBeDefined();
+		expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(50 * 1024);
+		expect(await fs.readFile(path.join(cwd, '.spectra', 'artifacts', `${artifactUri![1]}.txt`), 'utf8')).toBe(content);
+	});
+
+	it('does not emit a partial numbered line for a first line above the read budget', async () => {
+		const cwd = await temporaryDirectory();
+		await fs.writeFile(path.join(cwd, 'huge-line.txt'), 'x'.repeat(120_000));
+		const result = await createReadTool({ cwd }).execute({ path: 'huge-line.txt' }, { toolCallId: 'huge-line' });
+		const text = resultText(result);
+		expect(text).toContain('artifact://');
+		expect(text).toContain('first selected line exceeds');
+		expect(text).not.toContain('x'.repeat(200));
+		expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(50 * 1024);
+	});
+
+	it('caps inline line count at 3000 and preserves the rest through an artifact', async () => {
+		const cwd = await temporaryDirectory();
+		const content = Array.from({ length: 4_000 }, () => 'line').join('\n');
+		await fs.writeFile(path.join(cwd, 'many-lines.txt'), content);
+		const result = await createReadTool({ cwd }).execute({ path: 'many-lines.txt' }, { toolCallId: 'many-lines' });
+		const text = resultText(result);
+		expect(text).toContain('3000:line');
+		expect(text).not.toContain('3001:line');
+		expect(text).toContain('artifact://');
+		expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(50 * 1024);
+	});
+
 	it('reads raw resource content without line prefixes', async () => {
 		const cwd = await temporaryDirectory();
 		const result = await createReadTool({

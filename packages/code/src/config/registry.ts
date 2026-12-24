@@ -196,7 +196,7 @@ export const SETTINGS: readonly SettingDefinition[] = [
 		section: 'Guards',
 		label: 'Output truncate bytes',
 		description: 'Spill and trim tool results above this many bytes; 0 disables',
-		default: 200000,
+		default: 51200,
 	},
 	{
 		path: 'memory.enabled',

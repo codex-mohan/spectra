@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { Skill } from '@mohanscodex/spectra-agent';
 import { ArtifactStore, createInternalUrlRouter, internalScheme, type InternalResource, type InternalUrlRouter, type NamedResource } from '../internal-urls/index.js';
 import type { SessionStore } from '../services/session-store.js';
+import { truncateUtf8Head } from '../security/output-guard.js';
 import { readHttp } from './web-fetch.js';
 import type { SsrfGuard } from '../security/ssrf-guard.js';
 import { readArchiveMember, parseArchivePath } from './archive-reader.js';
@@ -19,8 +20,9 @@ import type { SpectraTool } from './types.js';
 import { errorResult } from './utils.js';
 
 const MAX_READ_BYTES = 16 * 1024 * 1024;
-const MAX_INLINE_CHARS = 240_000;
-const DEFAULT_SPILL_LINES = 240;
+const MAX_INLINE_BYTES = 50 * 1024;
+const MAX_INLINE_LINES = 3_000;
+const SPILL_NOTE_RESERVE_BYTES = 256;
 
 export interface ReadToolOptions {
 	cwd?: string;
@@ -50,22 +52,59 @@ function conflictRanges(lines: string[]): Array<{ start: number; end: number }> 
 	return ranges;
 }
 
-function selectedLines(content: string, selector: ReadSelector | undefined, offset?: number, limit?: number): { text: string; seenLines: number[] } {
-	if (selector?.kind === 'raw') return { text: content, seenLines: [] };
+function formatReadBytes(bytes: number): string {
+	if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+	return `${Math.round(bytes / 1024)} KiB`;
+}
+
+function selectedLines(
+	content: string,
+	selector: ReadSelector | undefined,
+	offset?: number,
+	limit?: number,
+	maxBytes = Number.MAX_SAFE_INTEGER,
+	maxLines = Number.MAX_SAFE_INTEGER,
+): { text: string; seenLines: number[]; truncated: boolean; firstLineTooLarge: boolean } {
+	if (selector?.kind === 'raw') {
+		const truncated = Buffer.byteLength(content, 'utf8') > maxBytes;
+		return {
+			text: truncated ? truncateUtf8Head(content, maxBytes) : content,
+			seenLines: [],
+			truncated,
+			firstLineTooLarge: false,
+		};
+	}
 	const lines = content.split(/\r?\n/);
 	const ranges = selector?.kind === 'conflicts'
 		? conflictRanges(lines)
 		: materializeRanges(selector, lines.length, offset, limit);
-	const output: string[] = [];
+	let text = '';
+	let bytes = 0;
 	const seenLines: number[] = [];
-	for (const [rangeIndex, range] of ranges.entries()) {
-		if (rangeIndex > 0) output.push('');
+	let truncated = false;
+	let firstLineTooLarge = false;
+	outer: for (const range of ranges) {
+		let emittedInRange = false;
 		for (let line = Math.max(1, range.start); line <= Math.min(lines.length, range.end); line++) {
-			output.push(formatNumberedLine(line, lines[line - 1]));
+			const rawLine = lines[line - 1]!;
+			const separator = emittedInRange ? '\n' : (seenLines.length > 0 ? '\n\n' : '');
+			const linePrefix = formatNumberedLine(line, '');
+			const lineBytes =
+				Buffer.byteLength(separator, 'utf8') +
+				Buffer.byteLength(linePrefix, 'utf8') +
+				Buffer.byteLength(rawLine, 'utf8');
+			if (seenLines.length >= maxLines || bytes + lineBytes > maxBytes) {
+				truncated = true;
+				if (seenLines.length === 0) firstLineTooLarge = true;
+				break outer;
+			}
+			text += separator + formatNumberedLine(line, rawLine);
+			bytes += lineBytes;
 			seenLines.push(line);
+			emittedInRange = true;
 		}
 	}
-	return { text: output.join('\n'), seenLines };
+	return { text, seenLines, truncated, firstLineTooLarge };
 }
 
 async function readPath(target: string, cwd: string): Promise<InternalResource> {
@@ -157,31 +196,51 @@ Source files may return a structural summary with an explicit re-read selector. 
 				}
 
 				const hasSelection = split.selector !== undefined || offset !== undefined || limit !== undefined;
+				const summaryHeaderReserve = resource.sourcePath
+					? Buffer.byteLength(`${formatHashlineHeader(resource.sourcePath, 'F'.repeat(16))}\n`, 'utf8')
+					: 0;
 				if (!hasSelection && resource.sourcePath && !resource.isDirectory && !resource.immutable) {
 					const summary = summarizeSource(resource.content, resource.sourcePath);
-					if (summary) {
+					if (summary && Buffer.byteLength(summary.content, 'utf8') + summaryHeaderReserve <= MAX_INLINE_BYTES) {
 						const tag = await snapshots.record(resource.sourcePath, resource.content, summary.elidedRanges.flatMap((range) => [range.start, range.end]));
 						const header = tag ? `${formatHashlineHeader(resource.sourcePath, tag)}\n` : '';
 						return result([{ type: 'text', text: `${header}${summary.content}` }]);
 					}
 				}
 
-				let content = resource.content;
-				let spillNote = '';
-				if (!hasSelection && content.length > MAX_INLINE_CHARS) {
-					const artifactId = await new ArtifactStore(artifactDir).put(content, resource.contentType === 'application/json' ? 'json' : resource.contentType === 'text/markdown' ? 'md' : 'txt');
-					content = content.split(/\r?\n/).slice(0, DEFAULT_SPILL_LINES).join('\n');
-					spillNote = `\n\n[Output truncated after ${DEFAULT_SPILL_LINES} lines. Full content: artifact://${artifactId}]`;
-				}
-				const selected = selectedLines(content, split.selector, offset, limit);
+				const details = [resource.url, resource.contentType, resource.immutable ? 'immutable' : 'mutable', resource.isDirectory ? 'directory' : undefined].filter(Boolean).join(' | ');
+				const tagHeaderReserve = resource.sourcePath && !resource.isDirectory && !resource.immutable && split.selector?.kind !== 'raw'
+					? Buffer.byteLength(`${formatHashlineHeader(resource.sourcePath, 'F'.repeat(16))}\n`, 'utf8')
+					: 0;
+				const fixedBytes = Buffer.byteLength(`[${details}]\n`, 'utf8') + tagHeaderReserve + SPILL_NOTE_RESERVE_BYTES;
+				const maxContentBytes = Math.max(0, MAX_INLINE_BYTES - fixedBytes);
+				const selected = selectedLines(resource.content, split.selector, offset, limit, maxContentBytes, MAX_INLINE_LINES);
 				const tag = resource.sourcePath && !resource.isDirectory && !resource.immutable && split.selector?.kind !== 'raw'
+					&& !(selected.firstLineTooLarge && selected.seenLines.length === 0)
 					? await snapshots.record(resource.sourcePath, resource.content, selected.seenLines)
 					: undefined;
 				const header = tag ? `${formatHashlineHeader(resource.sourcePath!, tag)}\n` : '';
-				const details = [resource.url, resource.contentType, resource.immutable ? 'immutable' : 'mutable', resource.isDirectory ? 'directory' : undefined].filter(Boolean).join(' | ');
+				let spillNote = '';
+				if (selected.truncated) {
+					const artifactId = await new ArtifactStore(artifactDir).put(
+						resource.content,
+						resource.contentType === 'application/json' ? 'json' : resource.contentType === 'text/markdown' ? 'md' : 'txt',
+					);
+					const totalBytes = Buffer.byteLength(resource.content, 'utf8');
+					if (split.selector?.kind === 'raw') {
+						spillNote = `\n\n[Output truncated: raw output is ${formatReadBytes(totalBytes)} total. Full content: artifact://${artifactId}]`;
+					} else if (selected.firstLineTooLarge) {
+						spillNote = `\n\n[Output truncated: the first selected line exceeds the ${MAX_INLINE_BYTES / 1024} KiB inline read limit (${formatReadBytes(totalBytes)} total). Use :raw for a capped prefix or read the full content: artifact://${artifactId}]`;
+					} else {
+						spillNote = `\n\n[Output truncated after ${selected.seenLines.length} lines (${formatReadBytes(totalBytes)} total). Full content: artifact://${artifactId}. Use line selectors to read another range.]`;
+					}
+				}
 				return result([{ type: 'text', text: `${header}[${details}]\n${selected.text}${spillNote}` }]);
 			} catch (error) {
-				return errorResult(error instanceof Error ? error.message : String(error));
+				const message = error instanceof Error ? error.message : String(error);
+				return errorResult(Buffer.byteLength(message, 'utf8') <= MAX_INLINE_BYTES
+					? message
+					: `${truncateUtf8Head(message, MAX_INLINE_BYTES - 32)}\n[Error message truncated]`);
 			}
 		},
 	};

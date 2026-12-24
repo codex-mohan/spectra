@@ -7,7 +7,6 @@ import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
 	BRANCHCUT_PATH_ENV,
-	SearchError,
 	discoverFiles,
 	normalizeSearchGlob,
 	searchContent,
@@ -16,6 +15,7 @@ import {
 } from '../services/search.js';
 import { createGlobTool } from '../tools/glob.js';
 import { createGrepTool } from '../tools/grep.js';
+import { DEFAULT_OUTPUT_TRUNCATE_BYTES } from '../security/output-guard.js';
 
 const temporaryDirectories: string[] = [];
 
@@ -209,13 +209,67 @@ describe('search service', () => {
 		await expect(
 			discoverFiles(
 				{ cwd, pattern: '*.ts' },
-				{ preferNative: false, binaryPath: missing },
+				{ preferNative: false, binaryPath: missing, ripgrepFallback: false },
 			),
 		).rejects.toMatchObject({
 				code: 'SEARCH_BACKEND_MISSING',
 				attemptedPaths: [missing],
 				selection: { backend: 'branchcut-cli' },
 			});
+	});
+
+	it('falls back to ripgrep when Branchcut is unavailable', async () => {
+		const cwd = await temporaryDirectory();
+		const missing = join(cwd, 'missing-branchcut');
+		const ripgrep = fakeSpawn({ records: ['src/b.ts', 'src/a.ts'] });
+		const result = await discoverFiles(
+			{ cwd, pattern: '*.ts', maxResults: 1 },
+			{
+				preferNative: false,
+				binaryPath: missing,
+				ripgrepPath: 'rg-fixture',
+				ripgrepSpawnProcess: ripgrep.spawnProcess,
+			},
+		);
+
+		expect(ripgrep.calls).toEqual([
+			{
+				command: 'rg-fixture',
+				args: ['--no-config', '--files', '--hidden', '--glob=!.git/*', '--glob=*.ts', cwd],
+				options: { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true },
+			},
+		]);
+		expect(result.files).toEqual([resolve(cwd, 'src/a.ts')]);
+		expect(result.total).toBe(2);
+		expect(result.truncated).toBe(true);
+		expect(result.selection).toMatchObject({
+			backend: 'ripgrep',
+			binaryPath: 'rg-fixture',
+			fallbackFrom: 'branchcut-cli',
+		});
+		expect(result.selection.fallbackReason).toContain('SEARCH_BACKEND_MISSING');
+	});
+
+	it('reports both backends when Branchcut and ripgrep are unavailable', async () => {
+		const cwd = await temporaryDirectory();
+		const missing = join(cwd, 'missing-branchcut');
+		const ripgrep = fakeSpawn({
+			error: Object.assign(new Error('spawn rg-fixture ENOENT'), { code: 'ENOENT' }),
+		});
+		await expect(
+			discoverFiles(
+				{ cwd, pattern: '*.ts' },
+				{
+					preferNative: false,
+					binaryPath: missing,
+					ripgrepPath: 'rg-fixture',
+					ripgrepSpawnProcess: ripgrep.spawnProcess,
+				},
+			),
+		).rejects.toMatchObject({
+			code: 'SEARCH_BACKEND_MISSING',
+			message: expect.stringContaining('Ripgrep fallback'),
+		});
 	});
 
 	it('falls back after a native traversal error before any result is emitted', async () => {
@@ -329,6 +383,97 @@ describe('search service', () => {
 		expect(result.selection.fallbackReason).toContain('native-unsupported');
 	});
 
+	it('falls back to ripgrep for content search when the Branchcut CLI fails', async () => {
+		const cwd = await temporaryDirectory();
+		const binaryPath = await temporaryExecutable(cwd);
+		const failed = fakeSpawn({ code: 2, stderr: 'cannot open root' });
+		const ripgrep = fakeSpawn({
+			records: ['b.ts:3:const TODO = 2', 'a.ts:2:// TODO here', 'a.ts:40:// another'],
+		});
+		const result = await searchContent(
+			{ cwd, pattern: 'TODO', include: '*.ts', maxResults: 10 },
+			{
+				binaryPath,
+				spawnProcess: failed.spawnProcess,
+				ripgrepPath: 'rg-fixture',
+				ripgrepSpawnProcess: ripgrep.spawnProcess,
+			},
+		);
+
+		expect(ripgrep.calls[0]?.args).toEqual([
+			'-n',
+			'--no-heading',
+			'--hidden',
+			'--no-config',
+			'--glob=!.git/*',
+			'--max-count=10',
+			'--glob=*.ts',
+			'--',
+			'TODO',
+			cwd,
+		]);
+		expect(result.matches).toEqual([
+			{ path: resolve(cwd, 'a.ts'), line: 2, column: 1, text: '// TODO here', kind: 'match' },
+			{ path: resolve(cwd, 'a.ts'), line: 40, column: 1, text: '// another', kind: 'match' },
+			{ path: resolve(cwd, 'b.ts'), line: 3, column: 1, text: 'const TODO = 2', kind: 'match' },
+		]);
+		expect(result.total).toBe(3);
+		expect(result.truncated).toBe(false);
+		expect(result.selection).toMatchObject({
+			backend: 'ripgrep',
+			fallbackFrom: 'branchcut-cli',
+			binaryPath: 'rg-fixture',
+		});
+	});
+
+	it('falls back to ripgrep after malformed Branchcut JSONL', async () => {
+		const cwd = await temporaryDirectory();
+		const binaryPath = await temporaryExecutable(cwd);
+		const malformed = fakeSpawn({ records: ['not json'] });
+		const ripgrep = fakeSpawn({ records: ['fallback.ts'] });
+		const result = await discoverFiles(
+			{ cwd, pattern: '*.ts' },
+			{
+				preferNative: false,
+				binaryPath,
+				spawnProcess: malformed.spawnProcess,
+				ripgrepPath: 'rg-fixture',
+				ripgrepSpawnProcess: ripgrep.spawnProcess,
+			},
+		);
+		expect(result.files).toEqual([resolve(cwd, 'fallback.ts')]);
+		expect(result.selection).toMatchObject({ backend: 'ripgrep', fallbackFrom: 'branchcut-cli' });
+		expect(result.selection.fallbackReason).toContain('SEARCH_PROTOCOL_ERROR');
+	});
+
+	it('preserves context lines through the ripgrep fallback', async () => {
+		const cwd = await temporaryDirectory();
+		const binaryPath = await temporaryExecutable(cwd);
+		const failed = fakeSpawn({ code: 2, stderr: 'cannot open root' });
+		const ripgrep = fakeSpawn({
+			records: ['a.ts-1-before', 'a.ts:2:TODO match', 'a.ts-3-after'],
+		});
+		const result = await searchContent(
+			{ cwd, pattern: 'TODO', context: 1 },
+			{
+				binaryPath,
+				spawnProcess: failed.spawnProcess,
+				ripgrepPath: 'rg-fixture',
+				ripgrepSpawnProcess: ripgrep.spawnProcess,
+			},
+		);
+
+		expect(ripgrep.calls[0]?.args).toContain('-C');
+		expect(ripgrep.calls[0]?.args).toContain('1');
+		expect(result.matches).toEqual([
+			{ path: resolve(cwd, 'a.ts'), line: 1, column: 1, text: 'before', kind: 'context' },
+			{ path: resolve(cwd, 'a.ts'), line: 2, column: 1, text: 'TODO match', kind: 'match' },
+			{ path: resolve(cwd, 'a.ts'), line: 3, column: 1, text: 'after', kind: 'context' },
+		]);
+		expect(result.total).toBe(1);
+		expect(result.truncated).toBe(false);
+	});
+
 	it('translates include exclusions and accepts no-match exit code one', async () => {
 		const cwd = await temporaryDirectory();
 		const binaryPath = await temporaryExecutable(cwd);
@@ -364,12 +509,18 @@ describe('search service', () => {
 		const binaryPath = await temporaryExecutable(cwd);
 		const malformed = fakeSpawn({ records: ['not json'] });
 		await expect(
-			discoverFiles({ cwd, pattern: '*.ts' }, { binaryPath, spawnProcess: malformed.spawnProcess }),
+			discoverFiles(
+				{ cwd, pattern: '*.ts' },
+				{ binaryPath, spawnProcess: malformed.spawnProcess, ripgrepFallback: false },
+			),
 		).rejects.toMatchObject({ code: 'SEARCH_PROTOCOL_ERROR' });
 
 		const missingFields = fakeSpawn({ records: [{ kind: 'match', path: 'a.ts' }] });
 		await expect(
-			searchContent({ cwd, pattern: 'x' }, { binaryPath, spawnProcess: missingFields.spawnProcess }),
+			searchContent(
+				{ cwd, pattern: 'x' },
+				{ binaryPath, spawnProcess: missingFields.spawnProcess, ripgrepFallback: false },
+			),
 		).rejects.toMatchObject({ code: 'SEARCH_PROTOCOL_ERROR' });
 	});
 
@@ -380,7 +531,10 @@ describe('search service', () => {
 			records: [{ schema_version: 1, kind: 'error', error: 'permission denied', error_kind: 'PermissionDenied' }],
 		});
 		await expect(
-			discoverFiles({ cwd, pattern: '*.ts' }, { binaryPath, spawnProcess: recorded.spawnProcess }),
+			discoverFiles(
+				{ cwd, pattern: '*.ts' },
+				{ binaryPath, spawnProcess: recorded.spawnProcess, ripgrepFallback: false },
+			),
 		).rejects.toMatchObject({
 			code: 'SEARCH_TRAVERSAL_ERROR',
 			message: 'permission denied',
@@ -388,7 +542,10 @@ describe('search service', () => {
 
 		const failed = fakeSpawn({ code: 2, stderr: 'cannot open root' });
 		await expect(
-			searchContent({ cwd, pattern: 'x' }, { binaryPath, spawnProcess: failed.spawnProcess }),
+			searchContent(
+				{ cwd, pattern: 'x' },
+				{ binaryPath, spawnProcess: failed.spawnProcess, ripgrepFallback: false },
+			),
 		).rejects.toMatchObject({
 			code: 'SEARCH_TRAVERSAL_ERROR',
 			message: 'cannot open root',
@@ -517,7 +674,7 @@ describe('glob and grep tools', () => {
 	it('returns actionable missing-backend errors for both tools', async () => {
 		const cwd = await temporaryDirectory();
 		const missing = join(cwd, 'missing-branchcut');
-		const options: SearchServiceOptions = { preferNative: false, binaryPath: missing };
+		const options: SearchServiceOptions = { preferNative: false, binaryPath: missing, ripgrepFallback: false };
 		for (const tool of [createGlobTool(cwd, options), createGrepTool(cwd, options)]) {
 			const result = await tool.execute(
 				tool.name === 'glob' ? { pattern: '*.ts' } : { pattern: 'TODO' },
@@ -530,5 +687,95 @@ describe('glob and grep tools', () => {
 				attemptedPaths: [missing],
 			});
 		}
+	});
+
+	it('lets both tools complete through ripgrep when Branchcut is unavailable', async () => {
+		const cwd = await temporaryDirectory();
+		const missing = join(cwd, 'missing-branchcut');
+		const globRipgrep = fakeSpawn({ records: ['src/a.ts'] });
+		const glob = await createGlobTool(cwd, {
+			preferNative: false,
+			binaryPath: missing,
+			ripgrepPath: 'rg-fixture',
+			ripgrepSpawnProcess: globRipgrep.spawnProcess,
+		}).execute({ pattern: '*.ts' }, { toolCallId: 'glob' });
+		expect(glob.isError).toBeUndefined();
+		expect(text(glob)).toBe(resolve(cwd, 'src/a.ts'));
+		expect(glob.details).toMatchObject({ backend: 'ripgrep' });
+
+		const grepRipgrep = fakeSpawn({ records: ['src/a.ts:4:const TODO = 1'] });
+		const grep = await createGrepTool(cwd, {
+			preferNative: false,
+			binaryPath: missing,
+			ripgrepPath: 'rg-fixture',
+			ripgrepSpawnProcess: grepRipgrep.spawnProcess,
+		}).execute({ pattern: 'TODO' }, { toolCallId: 'grep' });
+		expect(grep.isError).toBeUndefined();
+		expect(text(grep)).toBe(`${resolve(cwd, 'src/a.ts')}:4:const TODO = 1`);
+		expect(grep.details).toMatchObject({ backend: 'ripgrep' });
+	});
+
+	it('spills oversized grep output to an artifact instead of returning it inline', async () => {
+		const cwd = await temporaryDirectory();
+		const binaryPath = await temporaryExecutable(cwd);
+		const fake = fakeSpawn({
+			records: [{
+				path: 'large.txt',
+				kind: 'match',
+				line: 1,
+				column: 1,
+				text: 'x'.repeat(120_000),
+			}],
+		});
+		const result = await createGrepTool(cwd, {
+			binaryPath,
+			spawnProcess: fake.spawnProcess,
+		}).execute({ pattern: 'x' }, { toolCallId: 'grep-large' });
+
+		expect(result.isError).toBeUndefined();
+		expect(text(result)).toContain('artifact://');
+		expect(Buffer.byteLength(text(result), 'utf8')).toBeLessThanOrEqual(DEFAULT_OUTPUT_TRUNCATE_BYTES);
+		expect(result.details).toMatchObject({ outputGuard: { truncated: true } });
+	});
+
+	it('spills oversized glob output to an artifact instead of returning it inline', async () => {
+		const cwd = await temporaryDirectory();
+		const binaryPath = await temporaryExecutable(cwd);
+		const records = Array.from({ length: 200 }, (_, index) => ({
+			path: `${'d'.repeat(300)}-${index}.ts`,
+		}));
+		const fake = fakeSpawn({ records });
+		const result = await createGlobTool(cwd, {
+			binaryPath,
+			preferNative: false,
+			spawnProcess: fake.spawnProcess,
+		}).execute({ pattern: '*.ts', maxResults: 200 }, { toolCallId: 'glob-large' });
+
+		expect(result.isError).toBeUndefined();
+		expect(text(result)).toContain('artifact://');
+		expect(Buffer.byteLength(text(result), 'utf8')).toBeLessThanOrEqual(DEFAULT_OUTPUT_TRUNCATE_BYTES);
+		expect(result.details).toMatchObject({ outputGuard: { truncated: true } });
+	});
+
+	it('clamps extreme result limits to bounded ceilings', async () => {
+		const cwd = await temporaryDirectory();
+		const binaryPath = await temporaryExecutable(cwd);
+		const grepFake = fakeSpawn({ code: 1 });
+		await createGrepTool(cwd, {
+			binaryPath,
+			spawnProcess: grepFake.spawnProcess,
+		}).execute({ pattern: 'missing', maxResults: 99_999 }, { toolCallId: 'grep-clamp' });
+		expect(grepFake.calls[0]?.args).toContain('2000');
+
+		const globFake = fakeSpawn({
+			records: Array.from({ length: 201 }, (_, index) => ({ path: `file-${index}.ts` })),
+		});
+		const glob = await createGlobTool(cwd, {
+			binaryPath,
+			preferNative: false,
+			spawnProcess: globFake.spawnProcess,
+		}).execute({ pattern: '*.ts', maxResults: 99_999 }, { toolCallId: 'glob-clamp' });
+		expect(text(glob)).toContain('truncated at 200');
+		expect(text(glob)).toContain('limit capped at 200');
 	});
 });

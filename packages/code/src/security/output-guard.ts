@@ -4,8 +4,10 @@ import { ArtifactStore } from '../internal-urls/artifact-store.js';
 /** Tools that already bound their own output and must not be re-truncated. */
 const EXEMPT_TOOLS = new Set(['read', 'grep', 'glob']);
 
-const HEAD_CHARS = 40_000;
-const TAIL_CHARS = 40_000;
+/** Default inline output budget (50 KiB). */
+export const DEFAULT_OUTPUT_TRUNCATE_BYTES = 50 * 1024;
+
+const MAX_PREVIEW_BYTES = 80 * 1024;
 
 export interface OutputGuardOptions {
 	/** Byte threshold above which the full body is spilled and the result trimmed. */
@@ -34,29 +36,58 @@ function formatBytes(bytes: number): string {
 	return `${Math.round(bytes / 1024)} KiB`;
 }
 
+function textBytes(result: ToolResult): number {
+	return Buffer.byteLength(textContent(result), 'utf8');
+}
+
+/** Keep the beginning of a UTF-8 string without splitting a code point. */
+export function truncateUtf8Head(text: string, maxBytes: number): string {
+	if (maxBytes <= 0) return '';
+	const buffer = Buffer.from(text, 'utf8');
+	if (buffer.length <= maxBytes) return text;
+	let end = maxBytes;
+	while (end > 0 && (buffer[end]! & 0xc0) === 0x80) end--;
+	return buffer.subarray(0, end).toString('utf8');
+}
+
+/** Keep the end of a UTF-8 string without splitting a code point. */
+export function truncateUtf8Tail(text: string, maxBytes: number): string {
+	if (maxBytes <= 0) return '';
+	const buffer = Buffer.from(text, 'utf8');
+	if (buffer.length <= maxBytes) return text;
+	let start = buffer.length - maxBytes;
+	while (start < buffer.length && (buffer[start]! & 0xc0) === 0x80) start++;
+	return buffer.subarray(start).toString('utf8');
+}
+
 /**
  * Spill oversized tool output to an artifact and replace the inline body with a
  * head/tail preview. The full body is always written before trimming, so the
  * model can recover it through `artifact://<id>`.
  */
-export async function guardToolOutput(
-	toolName: string,
+export async function spillToolOutput(
 	result: ToolResult,
 	options: OutputGuardOptions,
 ): Promise<OutputGuardResult> {
 	const body = textContent(result);
 	const bytes = Buffer.byteLength(body, 'utf8');
-	if (EXEMPT_TOOLS.has(toolName) || options.truncateBytes <= 0 || bytes < options.truncateBytes) {
+	if (options.truncateBytes <= 0 || bytes <= options.truncateBytes) {
 		return { result, bytes, truncated: false };
 	}
 
 	const put = options.putArtifact ?? ((content: string, extension: string) =>
 		new ArtifactStore(options.artifactDir).put(content, extension));
 	const artifactId = await put(body, 'txt');
-	const head = body.slice(0, HEAD_CHARS);
-	const tail = body.slice(-TAIL_CHARS);
 	const marker = `[Output truncated: ${formatBytes(bytes)} total; full output at artifact://${artifactId}]`;
-	const replacement = `${head}\n\n...${marker}...\n\n${tail}`;
+	const markerBlock = `\n\n...${marker}...\n\n`;
+	const markerBytes = Buffer.byteLength(markerBlock, 'utf8');
+	const previewBytes = Math.max(
+		0,
+		Math.min(MAX_PREVIEW_BYTES, Math.floor(options.truncateBytes * 0.8), options.truncateBytes - markerBytes),
+	);
+	const headBytes = Math.floor(previewBytes / 2);
+	const tailBytes = previewBytes - headBytes;
+	const replacement = `${truncateUtf8Head(body, headBytes)}${markerBlock}${truncateUtf8Tail(body, tailBytes)}`;
 	const nonText = result.content.filter((part) => part.type !== 'text');
 	const details = result.details && typeof result.details === 'object'
 		? { ...(result.details as Record<string, unknown>), outputGuard: { bytes, truncated: true, artifactId } }
@@ -72,4 +103,15 @@ export async function guardToolOutput(
 		truncated: true,
 		artifactId,
 	};
+}
+
+export async function guardToolOutput(
+	toolName: string,
+	result: ToolResult,
+	options: OutputGuardOptions,
+): Promise<OutputGuardResult> {
+	if (EXEMPT_TOOLS.has(toolName)) {
+		return { result, bytes: textBytes(result), truncated: false };
+	}
+	return spillToolOutput(result, options);
 }
