@@ -1,0 +1,19 @@
+{
+	"name": "@spectra/benchmarks",
+	"private": true,
+	"version": "0.1.0",
+	"type": "module",
+	"description": "Reproducible benchmark manifests, Harbor adapter, trial store, and report generator for Spectra.",
+	"scripts": {
+		"test": "vitest --run",
+		"test:python": "python harbor/test_spectra_agent.py",
+		"lint": "tsc --noEmit -p tsconfig.json",
+		"build": "tsc --noEmit -p tsconfig.json",
+		"build:linux": "bun build --compile --target=bun-linux-x64 harbor/spectra_headless_entry.ts --outfile harbor/bin/spectra-linux-x64"
+	},
+	"devDependencies": {
+		"@types/node": "^22.0.0",
+		"typescript": "^5.7.0",
+		"vitest": "^3.2.0"
+	}
+}

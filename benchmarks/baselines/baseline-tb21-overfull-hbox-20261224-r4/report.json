@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "runId": "baseline-tb21-overfull-hbox-20261224-r4",
+  "generatedAt": "2026-12-24T14:46:45.835Z",
+  "smoke": true,
+  "rankingEligible": false,
+  "rankingReason": "Smoke set; ranking claims are prohibited.",
+  "coverage": {
+    "selectedTasks": [
+      "terminal-bench/overfull-hbox"
+    ],
+    "observedTasks": [
+      "terminal-bench/overfull-hbox"
+    ],
+    "missingTasks": [],
+    "expectedAttempts": 3,
+    "observedAttempts": 3,
+    "validAttempts": 3,
+    "excludedAttempts": 0,
+    "completeTasks": [
+      "terminal-bench/overfull-hbox"
+    ],
+    "incompleteTasks": []
+  },
+  "sampleSize": {
+    "trials": 3,
+    "validTaskAttempts": 3,
+    "eligibleTasksForPassAt3": 1
+  },
+  "metrics": {
+    "passAt1": {
+      "successes": 1,
+      "attempts": 3,
+      "rate": 0.3333333333333333,
+      "confidenceInterval95": [
+        0.06149194472039621,
+        0.7923403991979522
+      ],
+      "method": "wilson-score"
+    },
+    "passAt3": {
+      "solvedTasks": 1,
+      "eligibleTasks": 1,
+      "rate": 1,
+      "confidenceInterval95": [
+        0.20654931437723745,
+        1
+      ],
+      "method": "wilson-score",
+      "definition": "at least one pass in three valid attempts"
+    },
+    "costPerSolveUsd": 0,
+    "totalCostUsd": 0,
+    "totalTokens": 1171151,
+    "totalCalls": 72,
+    "totalTurns": 57
+  },
+  "exclusions": [],
+  "failureBreakdown": {
+    "none": 1,
+    "task_failure": 0,
+    "verifier_failure": 0,
+    "timeout": 2,
+    "budget_exhausted": 0,
+    "policy_denied": 0,
+    "agent_error": 0,
+    "infrastructure_error": 0,
+    "cancelled": 0
+  },
+  "provenance": {
+    "manifestRunId": "baseline-tb21-overfull-hbox-20261224-r4",
+    "repo": {
+      "commit": "97783c74c6c7a6da970767552ffadabdd943767f",
+      "branch": "feat/new-beginning",
+      "dirty": true,
+      "sourceDigest": "aa69d2094a5848d0ccabcba6ce6662f2b92a491648173ee004b0f84dce5586c0"
+    },
+    "harness": {
+      "name": "harbor",
+      "version": "0.30.0",
+      "packageSpec": "harbor==0.30.0"
+    },
+    "spectra": {
+      "version": "0.6.2",
+      "buildCommand": "bun run --cwd benchmarks build:linux",
+      "binaryRelativePath": "benchmarks/harbor/bin/spectra-linux-x64",
+      "binarySha256": "68afadadf6188206ff4d7e255bd72a585d793448625b0154876f7495eb01afc7",
+      "branchcutBinaryRelativePath": "benchmarks/harbor/bin/branchcut-linux-x64",
+      "branchcutSha256": "37df236b18eec72c9967e1d74ae618a7681698c83683a1585a0102297cc2e8ab"
+    },
+    "dataset": {
+      "kind": "harbor-package",
+      "name": "terminal-bench/terminal-bench-2-1",
+      "version": "sha256:1543354db618c694f7a02c4bcfa21040f5adac7ef7af9a660a846e66ffc5b7ba"
+    },
+    "model": {
+      "provider": "opencode-go",
+      "id": "deepseek-v4.1-flash",
+      "reference": "opencode-go/deepseek-v4.1-flash",
+      "reasoningEffort": "none"
+    },
+    "budgets": {
+      "maxTurns": 30,
+      "maxTimeMs": 300000,
+      "maxCostUsd": null
+    },
+    "conditions": {
+      "tools": [
+        "read",
+        "write",
+        "edit",
+        "glob",
+        "grep",
+        "bash",
+        "web_fetch",
+        "web_search",
+        "lsp",
+        "memory",
+        "task",
+        "job",
+        "todo"
+      ],
+      "toolset": "spectra-code-builtins",
+      "agent": "build",
+      "networkMode": "public",
+      "allowedHosts": [],
+      "verifierMode": "shared",
+      "unattended": true
+    },
+    "commands": [
+      "C:\\Users\\wwwmo\\.bun\\bin\\bun.exe C:\\Users\\wwwmo\\Development\\Major-Projects\\spectra\\benchmarks\\run.ts --dataset terminal-bench/terminal-bench-2-1@sha256:1543354db618c694f7a02c4bcfa21040f5adac7ef7af9a660a846e66ffc5b7ba --task terminal-bench/overfull-hbox --trials 3 --model opencode-go/deepseek-v4.1-flash --effort none --max-turns 30 --max-time-ms 300000 --network-mode public --verifier-mode shared --harbor benchmarks/.cache/harbor-venv/Scripts/harbor.exe --harbor-config C:\\Users\\wwwmo\\AppData\\Local\\Temp\\spectra-harbor-uv-mirror.json --run-id baseline-tb21-overfull-hbox-20261224-r4 --output benchmarks/results",
+      "benchmarks/.cache/harbor-venv/Scripts/harbor.exe run --dataset terminal-bench/terminal-bench-2-1@sha256:1543354db618c694f7a02c4bcfa21040f5adac7ef7af9a660a846e66ffc5b7ba --config C:\\Users\\wwwmo\\AppData\\Local\\Temp\\spectra-harbor-uv-mirror.json --include-task-name terminal-bench/overfull-hbox --agent spectra_agent:SpectraAgent --model opencode-go/deepseek-v4.1-flash --effort none --n-samples 3 --jobs-dir C:\\Users\\wwwmo\\Development\\Major-Projects\\spectra\\benchmarks\\results\\baseline-tb21-overfull-hbox-20261224-r4\\harbor --job-name baseline-tb21-overfull-hbox-20261224-r4 --n-concurrent 1 --yes --ak max_turns=30 --ak max_time_ms=300000 --ak agent=build --ak approval_mode=yolo --ak binary_path=C:\\Users\\wwwmo\\Development\\Major-Projects\\spectra\\benchmarks\\harbor\\bin\\spectra-linux-x64 --ak branchcut_binary=C:\\Users\\wwwmo\\Development\\Major-Projects\\spectra\\benchmarks\\harbor\\bin\\branchcut-linux-x64 --ak auth_file=C:\\Users\\wwwmo\\.spectra\\auth.json"
+    ],
+    "rawTrialDigests": {
+      "terminal-bench_overfull-hbox__attempt-01": "2c07365e804f14bb58dbe300b89e4d26ed2fb98b94220b0e5c291742d1e5b912",
+      "terminal-bench_overfull-hbox__attempt-02": "5e06ba5b98d600c9214fd8f9d06445e6b0bfc851a68c7c506715d68c78272831",
+      "terminal-bench_overfull-hbox__attempt-03": "b74c8e511a446fb36a999adf002fec36d6a288c406decd39088cbe093071b211"
+    }
+  },
+  "notes": [
+    "SMOKE SET: results are not ranking eligible.",
+    "Small sample: confidence intervals are wide and unstable."
+  ]
+}

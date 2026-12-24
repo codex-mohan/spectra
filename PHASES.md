@@ -56,7 +56,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | 9C | Structured memory and automatic retrieval | L | done | 5, 7 |
 | 9A | Runtime, instruction and tool audit | M | done | 9C |
 | 9B | Shared coding runtime and headless CLI | L | done | 9A |
-| 9D | Reproducible benchmark baseline | L | planned | 9B |
+| 9D | Reproducible benchmark baseline | L | done | 9B |
 | 9E | Branchcut native search | L | planned | 9D |
 | 9F | Standalone distribution and signed releases | L | planned | 9E |
 | 10 | Context engineering and local models | L | planned | 9 |
@@ -68,7 +68,7 @@ Do not port mechanisms that assume another harness's runtime: model-role chains,
 | 16 | Advanced TUI and review workflows | L | planned | 15 |
 | 8 | Adaptive agent profiles (recursive refinement) | XL | blocked | 5, 7, 16 |
 
-**Phase 9 progress.** Structured memory (9C), the [runtime audit](AUDIT-9A.md) (9A) and the [shared runtime and headless CLI](docs/features/headless.md) (9B) are complete. Phase 9D remains planned.
+**Phase 9 progress.** Structured memory (9C), the [runtime audit](AUDIT-9A.md) (9A), the [shared runtime and headless CLI](docs/features/headless.md) (9B) and the benchmark baseline (9D) are complete. Phase 9E remains planned.
 
 **SDK work.** [SDK-1, SDK-2 and SDK-3](#sdk-delivery-track) are complete for the TypeScript SDK. SDK-4 through SDK-8 are implementation-complete pending the deferred documentation pass.
 
@@ -872,6 +872,8 @@ A second operator can reproduce the setup and recompute metrics from saved trial
 ### Verification
 
 Exercise a pass, failure, timeout and infrastructure error offline. Confirm grader isolation and redaction. Rerun the pinned live subset three times per task and compare report totals with raw verdicts.
+
+**Evidence (2026-12-24).** The Harbor adapter, manifest/report/store/redaction pipeline and offline classification tests live in `benchmarks/`. A pinned live smoke run (`baseline-tb21-overfull-hbox-20261224-r4`, `terminal-bench/terminal-bench-2-1` `terminal-bench/overfull-hbox`, 3 attempts, `opencode-go/deepseek-v4.1-flash`, effort `none`, 30 turns / 300 s) produced 1 pass and 2 timeouts with 0 infrastructure errors and 0 policy denials. Pass@1 is 1/3 (33.3%, 95% Wilson CI 6.1%–79.2%), Pass@3 is 1/1 (100%, 95% Wilson CI 20.7%–100%), with 1,171,151 tokens and 72 calls / 57 turns. The report is marked smoke and not ranking eligible. The manifest, report and trial records are saved under `benchmarks/baselines/baseline-tb21-overfull-hbox-20261224-r4/`; `bun benchmarks/report.ts --run-dir benchmarks/baselines/baseline-tb21-overfull-hbox-20261224-r4` recomputes the same totals. Offline tests cover pass, task failure, timeout, verifier, infrastructure, policy and budget outcomes plus redaction and adapter isolation; the Linux benchmark binary was rebuilt for the run. Benchmark yolo sandboxes explicitly allow `external_directory`; headless interactive hosts still deny external paths by default.
 
 ---
 

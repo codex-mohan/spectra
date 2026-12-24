@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "id": "terminal-bench_overfull-hbox__attempt-03",
+  "runId": "baseline-tb21-overfull-hbox-20261224-r4",
+  "smoke": true,
+  "taskId": "terminal-bench/overfull-hbox",
+  "taskRawName": "terminal-bench/overfull-hbox",
+  "attempt": 3,
+  "recordedAt": "2026-12-24T14:45:37.946Z",
+  "startedAt": "2026-12-24T14:38:53.592018Z",
+  "finishedAt": "2026-12-24T14:45:33.489257Z",
+  "elapsedMs": 300983,
+  "agent": {
+    "status": "interrupted",
+    "exitCode": 130,
+    "elapsedMs": 300983,
+    "turns": 18,
+    "calls": 26,
+    "failureHint": "timeout"
+  },
+  "metrics": {
+    "inputTokens": 369317,
+    "cacheReadTokens": 342016,
+    "cacheWriteTokens": 0,
+    "outputTokens": 14794,
+    "totalTokens": 384111,
+    "costUsd": 0
+  },
+  "verifier": {
+    "mode": "shared",
+    "ran": true,
+    "passed": false,
+    "rewards": {
+      "reward": 0
+    }
+  },
+  "raw": {
+    "verifierResultPresent": true,
+    "rewards": {
+      "reward": 0
+    },
+    "agentResultPresent": true
+  },
+  "failureClass": "timeout",
+  "excluded": false,
+  "exclusionReason": null,
+  "trajectoryPath": "trajectories/terminal-bench_overfull-hbox__attempt-03.jsonl",
+  "trajectorySha256": "5c7cce368ecc1cdcf5157b0f829754a3f69531de6283c149924e9166e75a12ec",
+  "artifacts": {
+    "harborResultPath": "trials/terminal-bench_overfull-hbox__attempt-03.harbor-result.json"
+  }
+}

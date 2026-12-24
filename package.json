@@ -6,7 +6,8 @@
 	"workspaces": [
 		"packages/*",
 		"apps/*",
-		"docs"
+		"docs",
+		"benchmarks"
 	],
 	"scripts": {
 		"build": "turbo build",

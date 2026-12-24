@@ -1,0 +1,143 @@
+{
+  "schemaVersion": 1,
+  "runId": "baseline-tb21-overfull-hbox-20261224-r4",
+  "smoke": true,
+  "dataset": {
+    "kind": "harbor-package",
+    "name": "terminal-bench/terminal-bench-2-1",
+    "version": "sha256:1543354db618c694f7a02c4bcfa21040f5adac7ef7af9a660a846e66ffc5b7ba"
+  },
+  "taskSelection": [
+    "terminal-bench/overfull-hbox"
+  ],
+  "harness": {
+    "name": "harbor",
+    "version": "0.30.0",
+    "packageSpec": "harbor==0.30.0"
+  },
+  "repo": {
+    "commit": "97783c74c6c7a6da970767552ffadabdd943767f",
+    "branch": "feat/new-beginning",
+    "dirty": true,
+    "sourceDigest": "aa69d2094a5848d0ccabcba6ce6662f2b92a491648173ee004b0f84dce5586c0"
+  },
+  "spectra": {
+    "version": "0.6.2",
+    "buildCommand": "bun run --cwd benchmarks build:linux",
+    "binaryRelativePath": "benchmarks/harbor/bin/spectra-linux-x64",
+    "binarySha256": "68afadadf6188206ff4d7e255bd72a585d793448625b0154876f7495eb01afc7",
+    "branchcutBinaryRelativePath": "benchmarks/harbor/bin/branchcut-linux-x64",
+    "branchcutSha256": "37df236b18eec72c9967e1d74ae618a7681698c83683a1585a0102297cc2e8ab"
+  },
+  "model": {
+    "provider": "opencode-go",
+    "id": "deepseek-v4.1-flash",
+    "reference": "opencode-go/deepseek-v4.1-flash",
+    "reasoningEffort": "none"
+  },
+  "budgets": {
+    "maxTurns": 30,
+    "maxTimeMs": 300000,
+    "maxCostUsd": null
+  },
+  "conditions": {
+    "tools": [
+      "read",
+      "write",
+      "edit",
+      "glob",
+      "grep",
+      "bash",
+      "web_fetch",
+      "web_search",
+      "lsp",
+      "memory",
+      "task",
+      "job",
+      "todo"
+    ],
+    "toolset": "spectra-code-builtins",
+    "agent": "build",
+    "networkMode": "public",
+    "allowedHosts": [],
+    "verifierMode": "shared",
+    "unattended": true
+  },
+  "trialsPerTask": 3,
+  "provenance": {
+    "argv": [
+      "C:\\Users\\wwwmo\\.bun\\bin\\bun.exe",
+      "C:\\Users\\wwwmo\\Development\\Major-Projects\\spectra\\benchmarks\\run.ts",
+      "--dataset",
+      "terminal-bench/terminal-bench-2-1@sha256:1543354db618c694f7a02c4bcfa21040f5adac7ef7af9a660a846e66ffc5b7ba",
+      "--task",
+      "terminal-bench/overfull-hbox",
+      "--trials",
+      "3",
+      "--model",
+      "opencode-go/deepseek-v4.1-flash",
+      "--effort",
+      "none",
+      "--max-turns",
+      "30",
+      "--max-time-ms",
+      "300000",
+      "--network-mode",
+      "public",
+      "--verifier-mode",
+      "shared",
+      "--harbor",
+      "benchmarks/.cache/harbor-venv/Scripts/harbor.exe",
+      "--harbor-config",
+      "C:\\Users\\wwwmo\\AppData\\Local\\Temp\\spectra-harbor-uv-mirror.json",
+      "--run-id",
+      "baseline-tb21-overfull-hbox-20261224-r4",
+      "--output",
+      "benchmarks/results"
+    ],
+    "cwd": "C:\\Users\\wwwmo\\Development\\Major-Projects\\spectra",
+    "platform": "win32-x64",
+    "startedAt": "2026-12-24T14:25:48.127Z",
+    "operator": "wwwmo",
+    "harborCommand": [
+      "benchmarks/.cache/harbor-venv/Scripts/harbor.exe",
+      "run",
+      "--dataset",
+      "terminal-bench/terminal-bench-2-1@sha256:1543354db618c694f7a02c4bcfa21040f5adac7ef7af9a660a846e66ffc5b7ba",
+      "--config",
+      "C:\\Users\\wwwmo\\AppData\\Local\\Temp\\spectra-harbor-uv-mirror.json",
+      "--include-task-name",
+      "terminal-bench/overfull-hbox",
+      "--agent",
+      "spectra_agent:SpectraAgent",
+      "--model",
+      "opencode-go/deepseek-v4.1-flash",
+      "--effort",
+      "none",
+      "--n-samples",
+      "3",
+      "--jobs-dir",
+      "C:\\Users\\wwwmo\\Development\\Major-Projects\\spectra\\benchmarks\\results\\baseline-tb21-overfull-hbox-20261224-r4\\harbor",
+      "--job-name",
+      "baseline-tb21-overfull-hbox-20261224-r4",
+      "--n-concurrent",
+      "1",
+      "--yes",
+      "--ak",
+      "max_turns=30",
+      "--ak",
+      "max_time_ms=300000",
+      "--ak",
+      "agent=build",
+      "--ak",
+      "approval_mode=yolo",
+      "--ak",
+      "binary_path=C:\\Users\\wwwmo\\Development\\Major-Projects\\spectra\\benchmarks\\harbor\\bin\\spectra-linux-x64",
+      "--ak",
+      "branchcut_binary=C:\\Users\\wwwmo\\Development\\Major-Projects\\spectra\\benchmarks\\harbor\\bin\\branchcut-linux-x64",
+      "--ak",
+      "auth_file=C:\\Users\\wwwmo\\.spectra\\auth.json"
+    ],
+    "finishedAt": "2026-12-24T14:45:35.271Z"
+  }
+}
