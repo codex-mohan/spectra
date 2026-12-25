@@ -4,6 +4,7 @@ import type { AssistantMessage } from '@mohanscodex/spectra-ai';
 import { Agent } from '../agent.js';
 import { textResult } from '../index.js';
 import { defineTool, errorResult } from '../define-tool.js';
+import { createTransformContextFn } from '../compaction.js';
 import { z } from 'zod';
 
 const provider = 'agent-convenience-test';
@@ -365,4 +366,226 @@ it('stops before dispatch when fixed inputs cannot fit and never replays a tool'
 	expect(result.stopReason).toBe('error');
 	expect(result.errorMessage).toContain('Context overflow');
 	expect(dispatch).not.toHaveBeenCalled();
+});
+
+it('forces compaction and retries when the provider reports context overflow', async () => {
+	let calls = 0;
+	const seenContexts: string[] = [];
+	registerProvider({
+		name: provider,
+		stream(_model, context) {
+			calls += 1;
+			seenContexts.push(JSON.stringify(context.messages));
+			if (calls === 1) {
+				const failure = message('', [], 'error');
+				failure.errorMessage = '400 Upstream request failed: Your request exceeded model token limit: 1048576 (requested: 2211114)';
+				failure.metadata = {
+					error: { message: failure.errorMessage, kind: 'context_overflow', retryable: false },
+				};
+				return completed(failure);
+			}
+			return completed(message('recovered'));
+		},
+	});
+	const summarize = vi.fn(() => 'Goal: finish the task. Open tasks: verify recovery.');
+	const agent = new Agent({
+		model: provider + '/m1',
+		context: { compaction: { contextWindow: 8192, keepRecentTokens: 1, summarize } },
+	});
+	const events: Array<{ type: string; message?: { role?: string; stopReason?: string } }> = [];
+	agent.subscribe(event => {
+		events.push(event as { type: string; message?: { role?: string; stopReason?: string } });
+	});
+	agent.restoreHistory([{ role: 'user', content: 'work in progress '.repeat(200), timestamp: 1 }]);
+
+	const result = await agent.generate('continue');
+
+	expect(calls).toBe(2);
+	expect(summarize).toHaveBeenCalledOnce();
+	expect(result.text).toBe('recovered');
+	expect(result.errorMessage).toBeUndefined();
+	expect(result.messages.some(entry => entry.role === 'assistant' && entry.stopReason === 'error')).toBe(false);
+	expect(seenContexts[1]).toContain('Open tasks: verify recovery.');
+	expect(events.some(event =>
+		event.type === 'message_start' &&
+		event.message?.role === 'assistant' &&
+		event.message.stopReason === 'error'
+	)).toBe(false);
+	expect(events.some(event =>
+		event.type === 'message_end' &&
+		event.message?.role === 'assistant' &&
+		event.message.stopReason === 'error'
+	)).toBe(false);
+});
+
+it('bounds provider-overflow compaction retries', async () => {
+	let calls = 0;
+	registerProvider({
+		name: provider,
+		stream() {
+			calls += 1;
+			const failure = message('', [], 'error');
+			failure.errorMessage = 'Your request exceeded model token limit: 1048576';
+			failure.metadata = {
+				error: { message: failure.errorMessage, kind: 'context_overflow', retryable: false },
+			};
+			return completed(failure);
+		},
+	});
+	const summarize = vi.fn(() => 'smaller context');
+	const agent = new Agent({
+		model: provider + '/m1',
+		context: { compaction: { contextWindow: 8192, keepRecentTokens: 1, summarize } },
+	});
+	agent.restoreHistory([{ role: 'user', content: 'historical work', timestamp: 1 }]);
+
+	const result = await agent.generate('continue');
+
+	expect(calls).toBe(2);
+	expect(summarize).toHaveBeenCalledOnce();
+	expect(result.stopReason).toBe('error');
+	expect(result.errorMessage).toContain('model token limit');
+});
+
+it('continues once after compaction when a response is not a terminal answer', async () => {
+	let calls = 0;
+	registerProvider({
+		name: provider,
+		stream() {
+			calls += 1;
+			if (calls === 1) {
+				return completed(message('partial', [{ type: 'text', text: 'partial' }], 'length'));
+			}
+			return completed(message('completed answer'));
+		},
+	});
+	const agent = new Agent({
+		model: provider + '/m1',
+		context: {
+			compaction: {
+				contextWindow: 1024,
+				keepRecentTokens: 1,
+				summarize: () => 'Goal: finish. Open tasks: complete the answer.',
+			},
+		},
+	});
+	agent.restoreHistory([{ role: 'user', content: 'x'.repeat(40_000), timestamp: 1 }]);
+
+	const result = await agent.generate('continue');
+
+	expect(calls).toBe(2);
+	expect(result.text).toBe('completed answer');
+	expect(result.messages.some(entry =>
+		entry.role === 'user' && entry.metadata?.kind === 'compaction-continuation',
+	)).toBe(true);
+});
+
+it('reports prompt-cache reuse on turn events and generated results', async () => {
+	registerProvider({
+		name: provider,
+		stream() {
+			const response = message('cached');
+			response.usage = { input: 1_000, output: 10, cacheRead: 800, cacheWrite: 100, totalTokens: 1_010 };
+			return completed(response);
+		},
+	});
+	const agent = new Agent({ model: provider + '/m1' });
+	const turnEvents: Array<{ cacheReuse?: { promptTokens: number; cacheReadTokens: number; cacheReuseRatio: number } }> = [];
+	agent.subscribe(event => {
+		if (event.type === 'turn_end') turnEvents.push(event);
+	});
+
+	const result = await agent.generate('hello');
+
+	expect(turnEvents[0]?.cacheReuse).toMatchObject({
+		promptTokens: 1_000,
+		cacheReadTokens: 800,
+	});
+	expect(turnEvents[0]?.cacheReuse?.cacheReuseRatio).toBeCloseTo(0.8, 8);
+	expect(result.cacheReuse?.cacheReuseRatio).toBeCloseTo(0.8, 8);
+});
+
+it('rescues an oversized newest tool result before the next provider request', async () => {
+	let calls = 0;
+	let secondContext = '';
+	registerProvider({
+		name: provider,
+		stream(_model, context) {
+			calls += 1;
+			if (calls === 1) {
+				return completed(message('', [
+					{ type: 'toolCall', id: 'grep-huge', name: 'grep', arguments: { pattern: 'needle' } },
+				], 'toolUse'));
+			}
+			secondContext = JSON.stringify(context.messages);
+			return completed(message('recovered after compaction'));
+		},
+	});
+	const grep = defineTool({
+		name: 'grep',
+		description: 'Search content',
+		parameters: z.object({ pattern: z.string() }),
+		execute: async () => 'x'.repeat(200_000) + '\nartifact://grep-full',
+	});
+	const agent = new Agent({
+		model: provider + '/m1',
+		tools: [grep],
+		safety: { outputBloat: { truncateBytes: 0 } },
+		context: {
+			compaction: {
+				contextWindow: 8192,
+				reserveTokens: 1024,
+				keepRecentTokens: 1,
+				summarize: () => 'Summary with Open tasks: verify the search result.',
+			},
+		},
+	});
+
+	const result = await agent.generate('find the needle ' + 'context '.repeat(1_000));
+
+	expect(calls).toBe(2);
+	expect(result.text).toBe('recovered after compaction');
+	expect(secondContext).toContain('Summary with Open tasks: verify the search result.');
+	expect(secondContext).toContain('artifact://grep-full');
+	expect(secondContext).toContain('Tool output abbreviated to fit the context window');
+	expect(secondContext.length).toBeLessThan(20_000);
+	expect(JSON.stringify(result.messages)).toContain('x'.repeat(200_000));
+});
+
+it('applies overflow recovery and continuation to a compaction transform hook', async () => {
+	let calls = 0;
+	registerProvider({
+		name: provider,
+		stream() {
+			calls += 1;
+			if (calls === 1) {
+				const failure = message('', [], 'error');
+				failure.errorMessage = 'Your request exceeded model token limit: 4096';
+				failure.metadata = {
+					error: { message: failure.errorMessage, kind: 'context_overflow', retryable: false },
+				};
+				return completed(failure);
+			}
+			if (calls === 2) {
+				return completed(message('partial', [{ type: 'text', text: 'partial' }], 'length'));
+			}
+			return completed(message('completed through hook'));
+		},
+	});
+	const transform = createTransformContextFn(
+		() => ({ model: 'm1', provider, contextWindow: 1024 }),
+		() => undefined,
+		{ summarize: () => 'Goal: finish. Open tasks: continue the work.' },
+	);
+	const agent = new Agent({ model: provider + '/m1', transformContext: transform });
+	agent.restoreHistory([{ role: 'user', content: 'x'.repeat(40_000), timestamp: 1 }]);
+
+	const result = await agent.generate('continue');
+
+	expect(calls).toBe(3);
+	expect(result.text).toBe('completed through hook');
+	expect(result.errorMessage).toBeUndefined();
+	expect(result.messages.some(entry =>
+		entry.role === 'user' && entry.metadata?.kind === 'compaction-continuation',
+	)).toBe(true);
 });

@@ -662,9 +662,11 @@ Return ONLY the title text, nothing else.`;
 							});
 						}
 					}
-					if (ev.type === 'message_start' && ev.message.role === 'assistant') {
+					if (ev.type === 'turn_start') {
 						requestStarted = performance.now();
 						firstTokenMs = undefined;
+					}
+					if (ev.type === 'message_start' && ev.message.role === 'assistant') {
 						partialToolJson.clear();
 						currentAssistant = ev.message as AssistantMessage;
 						const newId = genId();

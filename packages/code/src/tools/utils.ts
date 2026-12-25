@@ -1,5 +1,6 @@
 import type { ToolResult } from '@mohanscodex/spectra-agent';
 import { join } from 'node:path';
+import { loadConfig } from '../services/config.js';
 import { SearchError, selectionDetails, type BackendSelection } from '../services/search.js';
 import { DEFAULT_OUTPUT_TRUNCATE_BYTES, spillToolOutput } from '../security/output-guard.js';
 
@@ -52,8 +53,10 @@ export async function boundSearchResult<TDetails>(
 	result: ToolResult<TDetails>,
 	cwd: string,
 ): Promise<ToolResult<TDetails>> {
+	const configured = loadConfig(cwd).safety?.outputBloat?.truncateBytes;
+	if (configured === 0) return result;
 	const bounded = await spillToolOutput(result, {
-		truncateBytes: DEFAULT_OUTPUT_TRUNCATE_BYTES,
+		truncateBytes: configured ?? DEFAULT_OUTPUT_TRUNCATE_BYTES,
 		artifactDir: join(cwd, '.spectra', 'artifacts'),
 	});
 	return bounded.result as ToolResult<TDetails>;

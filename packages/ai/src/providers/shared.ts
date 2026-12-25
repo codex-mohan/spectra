@@ -121,7 +121,10 @@ function classifyProviderError(input: { message: string; statusCode?: number; pr
 	if (input.aborted) return 'aborted';
 	const text = `${input.message} ${input.providerCode ?? ''}`.toLowerCase();
 	if (input.statusCode === 401 || input.statusCode === 403 || /api key|unauthori[sz]ed|forbidden|authentication/.test(text)) return 'auth';
-	if (input.statusCode === 413 || /context.?length|context.?window|too many tokens/.test(text)) return 'context_overflow';
+	const rateLimited = /\brate.?limit|(?:requests?|tokens?) per (?:second|minute|hour|day)|per (?:second|minute|hour|day)|\bquota\b/.test(text);
+	if (input.statusCode === 413 || (!rateLimited && /context.?length|context.?window|too many tokens|maximum context|exceeded (?:the )?(?:model(?:'s)? )?(?:max(?:imum)? )?(?:token|context)|model token limit/.test(text))) {
+		return 'context_overflow';
+	}
 	if (/timed? ?out|timeout|deadline/.test(text)) return 'timeout';
 	if (/network|fetch failed|connection|socket|econn|enotfound|epipe/.test(text)) return 'network';
 	if (input.statusCode !== undefined) return 'api';

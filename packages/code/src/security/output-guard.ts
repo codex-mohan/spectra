@@ -1,8 +1,6 @@
 import type { ToolResult } from '@mohanscodex/spectra-agent';
+import { createHash } from 'node:crypto';
 import { ArtifactStore } from '../internal-urls/artifact-store.js';
-
-/** Tools that already bound their own output and must not be re-truncated. */
-const EXEMPT_TOOLS = new Set(['read', 'grep', 'glob']);
 
 /** Default inline output budget (50 KiB). */
 export const DEFAULT_OUTPUT_TRUNCATE_BYTES = 50 * 1024;
@@ -31,13 +29,25 @@ function textContent(result: ToolResult): string {
 		.join('\n');
 }
 
+export function outputTextDigest(text: string): string {
+	return createHash('sha256').update(text).digest('hex');
+}
+
 function formatBytes(bytes: number): string {
 	if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 	return `${Math.round(bytes / 1024)} KiB`;
 }
 
-function textBytes(result: ToolResult): number {
-	return Buffer.byteLength(textContent(result), 'utf8');
+function truncationMarker(bytes: number, artifactId: string | undefined, maxBytes: number): string | undefined {
+	const full = artifactId
+		? `\n\n...[Output truncated: ${formatBytes(bytes)} total; full output at artifact://${artifactId}]...\n\n`
+		: `\n\n...[Output truncated: ${formatBytes(bytes)} total; full output unavailable]...\n\n`;
+	if (Buffer.byteLength(full, 'utf8') <= maxBytes) return full;
+	const short = artifactId
+		? `\n...[artifact://${artifactId}]...\n`
+		: '\n...[truncated]...\n';
+	if (Buffer.byteLength(short, 'utf8') <= maxBytes) return short;
+	return undefined;
 }
 
 /** Keep the beginning of a UTF-8 string without splitting a code point. */
@@ -60,6 +70,24 @@ export function truncateUtf8Tail(text: string, maxBytes: number): string {
 	return buffer.subarray(start).toString('utf8');
 }
 
+function replaceTextBlocks(
+	content: ToolResult['content'],
+	replacement: string,
+): ToolResult['content'] {
+	const next: ToolResult['content'] = [];
+	let inserted = false;
+	for (const part of content) {
+		if (part.type !== 'text') {
+			next.push(part);
+		} else if (!inserted) {
+			next.push({ type: 'text', text: replacement });
+			inserted = true;
+		}
+	}
+	if (!inserted) next.push({ type: 'text', text: replacement });
+	return next;
+}
+
 /**
  * Spill oversized tool output to an artifact and replace the inline body with a
  * head/tail preview. The full body is always written before trimming, so the
@@ -75,43 +103,77 @@ export async function spillToolOutput(
 		return { result, bytes, truncated: false };
 	}
 
+	const detailsRecord = result.details && typeof result.details === 'object'
+		? result.details as Record<string, unknown>
+		: undefined;
+	const priorGuard = detailsRecord?.outputGuard && typeof detailsRecord.outputGuard === 'object'
+		? detailsRecord.outputGuard as Record<string, unknown>
+		: undefined;
+	const priorArtifactId = typeof priorGuard?.artifactId === 'string' && priorGuard.artifactId.length > 0
+		? priorGuard.artifactId
+		: undefined;
+	const bodyDigest = outputTextDigest(body);
+	const reusableArtifactId = priorArtifactId && priorGuard?.inlineDigest === bodyDigest
+		? priorArtifactId
+		: undefined;
+	const priorBytes = reusableArtifactId && typeof priorGuard?.bytes === 'number' && Number.isFinite(priorGuard.bytes)
+		? Math.max(priorGuard.bytes, bytes)
+		: bytes;
 	const put = options.putArtifact ?? ((content: string, extension: string) =>
 		new ArtifactStore(options.artifactDir).put(content, extension));
-	const artifactId = await put(body, 'txt');
-	const marker = `[Output truncated: ${formatBytes(bytes)} total; full output at artifact://${artifactId}]`;
-	const markerBlock = `\n\n...${marker}...\n\n`;
-	const markerBytes = Buffer.byteLength(markerBlock, 'utf8');
-	const previewBytes = Math.max(
-		0,
-		Math.min(MAX_PREVIEW_BYTES, Math.floor(options.truncateBytes * 0.8), options.truncateBytes - markerBytes),
-	);
-	const headBytes = Math.floor(previewBytes / 2);
-	const tailBytes = previewBytes - headBytes;
-	const replacement = `${truncateUtf8Head(body, headBytes)}${markerBlock}${truncateUtf8Tail(body, tailBytes)}`;
-	const nonText = result.content.filter((part) => part.type !== 'text');
-	const details = result.details && typeof result.details === 'object'
-		? { ...(result.details as Record<string, unknown>), outputGuard: { bytes, truncated: true, artifactId } }
-		: { outputGuard: { bytes, truncated: true, artifactId } };
+	let artifactId = reusableArtifactId;
+	let artifactError: 'write_failed' | undefined;
+	if (!artifactId) {
+		try {
+			artifactId = await put(body, 'txt');
+		} catch {
+			artifactError = 'write_failed';
+		}
+	}
+	const markerBlock = truncationMarker(priorBytes, artifactId, options.truncateBytes);
+	let replacement: string;
+	if (markerBlock === undefined) {
+		replacement = truncateUtf8Head(body, options.truncateBytes);
+	} else {
+		const markerBytes = Buffer.byteLength(markerBlock, 'utf8');
+		const previewBytes = Math.max(
+			0,
+			Math.min(MAX_PREVIEW_BYTES, Math.floor(options.truncateBytes * 0.8), options.truncateBytes - markerBytes),
+		);
+		const headBytes = Math.floor(previewBytes / 2);
+		const tailBytes = previewBytes - headBytes;
+		replacement = `${truncateUtf8Head(body, headBytes)}${markerBlock}${truncateUtf8Tail(body, tailBytes)}`;
+	}
+	const outputGuard = {
+		bytes: priorBytes,
+		truncated: true,
+		...(artifactId ? { artifactId } : {}),
+		...(artifactError ? { artifactError } : {}),
+		inlineDigest: outputTextDigest(replacement),
+		artifactDigest: reusableArtifactId && typeof priorGuard?.artifactDigest === 'string'
+			? priorGuard.artifactDigest
+			: bodyDigest,
+	};
+	const details = detailsRecord
+		? { ...detailsRecord, outputGuard }
+		: { outputGuard };
 
 	return {
 		result: {
 			...result,
-			content: [{ type: 'text', text: replacement }, ...nonText],
+			content: replaceTextBlocks(result.content, replacement),
 			details,
 		},
-		bytes,
+		bytes: priorBytes,
 		truncated: true,
-		artifactId,
+		...(artifactId ? { artifactId } : {}),
 	};
 }
 
 export async function guardToolOutput(
-	toolName: string,
+	_toolName: string,
 	result: ToolResult,
 	options: OutputGuardOptions,
 ): Promise<OutputGuardResult> {
-	if (EXEMPT_TOOLS.has(toolName)) {
-		return { result, bytes: textBytes(result), truncated: false };
-	}
 	return spillToolOutput(result, options);
 }

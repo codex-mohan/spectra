@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { Skill } from '@mohanscodex/spectra-agent';
 import { ArtifactStore, createInternalUrlRouter, internalScheme, type InternalResource, type InternalUrlRouter, type NamedResource } from '../internal-urls/index.js';
 import type { SessionStore } from '../services/session-store.js';
-import { truncateUtf8Head } from '../security/output-guard.js';
+import { outputTextDigest, truncateUtf8Head } from '../security/output-guard.js';
 import { readHttp } from './web-fetch.js';
 import type { SsrfGuard } from '../security/ssrf-guard.js';
 import { readArchiveMember, parseArchivePath } from './archive-reader.js';
@@ -134,8 +134,8 @@ async function readPath(target: string, cwd: string): Promise<InternalResource> 
 	return { url: resolved, content, contentType, size: stat.size, sourcePath: resolved, immutable: false };
 }
 
-function result(content: ToolResult['content'], isError = false): ToolResult {
-	return { content, isError };
+function result(content: ToolResult['content'], isError = false, details?: unknown): ToolResult {
+	return { content, isError, ...(details === undefined ? {} : { details }) };
 }
 
 export function createReadTool(options: ReadToolOptions = {}): SpectraTool {
@@ -221,12 +221,20 @@ Source files may return a structural summary with an explicit re-read selector. 
 					: undefined;
 				const header = tag ? `${formatHashlineHeader(resource.sourcePath!, tag)}\n` : '';
 				let spillNote = '';
+				let outputGuard: {
+					bytes: number;
+					truncated: boolean;
+					artifactId: string;
+					inlineDigest?: string;
+					artifactDigest?: string;
+				} | undefined;
 				if (selected.truncated) {
 					const artifactId = await new ArtifactStore(artifactDir).put(
 						resource.content,
 						resource.contentType === 'application/json' ? 'json' : resource.contentType === 'text/markdown' ? 'md' : 'txt',
 					);
 					const totalBytes = Buffer.byteLength(resource.content, 'utf8');
+					outputGuard = { bytes: totalBytes, truncated: true, artifactId };
 					if (split.selector?.kind === 'raw') {
 						spillNote = `\n\n[Output truncated: raw output is ${formatReadBytes(totalBytes)} total. Full content: artifact://${artifactId}]`;
 					} else if (selected.firstLineTooLarge) {
@@ -235,7 +243,13 @@ Source files may return a structural summary with an explicit re-read selector. 
 						spillNote = `\n\n[Output truncated after ${selected.seenLines.length} lines (${formatReadBytes(totalBytes)} total). Full content: artifact://${artifactId}. Use line selectors to read another range.]`;
 					}
 				}
-				return result([{ type: 'text', text: `${header}[${details}]\n${selected.text}${spillNote}` }]);
+				const text = `${header}[${details}]\n${selected.text}${spillNote}`;
+				if (outputGuard) {
+					outputGuard.inlineDigest = outputTextDigest(text);
+					outputGuard.artifactDigest = outputTextDigest(resource.content);
+					return result([{ type: 'text', text }], false, { outputGuard });
+				}
+				return result([{ type: 'text', text }]);
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				return errorResult(Buffer.byteLength(message, 'utf8') <= MAX_INLINE_BYTES

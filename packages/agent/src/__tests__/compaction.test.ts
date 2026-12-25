@@ -1,8 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AssistantMessageEventStream, registerProvider, unregisterProvider } from '@mohanscodex/spectra-ai';
 import type { AssistantMessage, Message, Model, ToolResultMessage } from '@mohanscodex/spectra-ai';
-import { createAgentCompaction, estimateTotalTokens, inspectContextBudget, needsCompaction } from '../compaction.js';
-import type { CompactionCheckpoint, CompactionOptions } from '../compaction.js';
+import {
+	cacheReuseFromUsage,
+	createAgentCompaction,
+	estimateTokens,
+	estimateTotalTokens,
+	extractCompactionSummary,
+	getCompactionTransformInfo,
+	inspectContextBudget,
+	needsCompaction,
+} from '../compaction.js';
+import type { CompactionCheckpoint, CompactionOptions, SummaryRequest } from '../compaction.js';
 import { BudgetExceededError, RunBudget } from '../limits.js';
 
 const model: Model = { id: 'main', provider: 'fixture', api: 'fixture', name: 'Main', contextWindow: 1024 };
@@ -21,9 +30,25 @@ const result: ToolResultMessage = {
 const compact = (options: CompactionOptions) => createAgentCompaction(
 	{ keepRecentTokens: 1, ...options }, () => model, () => undefined,
 );
+const toolCallMessage = (id: string, name: string, args: Record<string, unknown>): AssistantMessage => ({
+	role: 'assistant', provider: model.provider, model: model.id, timestamp: 2,
+	content: [{ type: 'toolCall', id, name, arguments: args }],
+	stopReason: 'toolUse', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 },
+});
+const toolResultMessage = (
+	id: string,
+	name: string,
+	text: string,
+	options: { isError?: boolean; details?: unknown } = {},
+): ToolResultMessage => ({
+	role: 'toolResult', toolCallId: id, toolName: name, timestamp: 3,
+	isError: options.isError === true,
+	content: [{ type: 'text', text }],
+	...(options.details === undefined ? {} : { details: options.details }),
+});
 
 describe('agent compaction', () => {
-	it.each([8192, 16384, 32768, 131072])('retains pinned facts and a valid tool group at %i tokens', async contextWindow => {
+	it.each([4096, 8192, 16384, 32768, 131072])('retains pinned facts and a valid tool group at %i tokens', async contextWindow => {
 		const prior = user('x'.repeat(contextWindow * 4));
 		const fact = user('pin this');
 		const history = [prior, fact, call, result, latest];
@@ -276,6 +301,250 @@ describe('agent compaction', () => {
 			unregisterProvider(summaryModel.provider);
 		}
 	});
+
+	it('deduplicates unchanged reads, removes superseded views and marks mutation-stale reads', async () => {
+		const summarize = vi.fn(() => 'summary');
+		const transform = compact({ summarize, dedupeReads: true });
+		const same = 'same contents '.repeat(80);
+		const changedText = 'changed contents '.repeat(80);
+		const oldText = 'old contents '.repeat(80);
+		const firstCall = toolCallMessage('r1', 'read', { path: 'src/a.ts' });
+		const firstResult = toolResultMessage('r1', 'read', same, { details: { complete: true } });
+		const secondCall = toolCallMessage('r2', 'read', { path: './src/a.ts' });
+		const duplicateResult = toolResultMessage('r2', 'read', same, { details: { complete: true } });
+		const duplicate = await transform([firstCall, firstResult, secondCall, duplicateResult, latest], undefined, { force: true });
+		expect(duplicate[1]).toMatchObject({ role: 'toolResult', toolCallId: 'r1' });
+		expect(JSON.stringify(duplicate[1])).toContain('Duplicate read elided');
+		expect(JSON.stringify(duplicate[3])).toContain('same contents');
+
+		const changed = await transform([
+			firstCall,
+			toolResultMessage('r1', 'read', oldText),
+			secondCall,
+			toolResultMessage('r2', 'read', changedText),
+			latest,
+		], undefined, { force: true });
+		expect(JSON.stringify(changed[1])).toContain('Superseded by a newer read');
+		expect(JSON.stringify(changed[3])).toContain('changed contents');
+
+		const rangeCall = toolCallMessage('r3', 'read', { path: 'src/a.ts', offset: 1, limit: 10 });
+		const rangeResult = toolResultMessage('r3', 'read', same);
+		const rangeDuplicate = await transform([
+			rangeCall,
+			rangeResult,
+			toolCallMessage('r4', 'read', { path: 'src/a.ts', offset: 1, limit: 10 }),
+			toolResultMessage('r4', 'read', same),
+			latest,
+		], undefined, { force: true });
+		expect(JSON.stringify(rangeDuplicate[1])).toContain('Duplicate read elided');
+
+		const fullRead = await transform([
+			rangeCall,
+			rangeResult,
+			toolCallMessage('r5', 'read', { path: 'src/a.ts' }),
+			toolResultMessage('r5', 'read', 'full contents '.repeat(80)),
+			latest,
+		], undefined, { force: true });
+		expect(JSON.stringify(fullRead[1])).toContain('Superseded by a newer full read');
+
+		const stale = await transform([
+			firstCall,
+			firstResult,
+			toolCallMessage('e1', 'edit', { path: 'src/a.ts' }),
+			toolResultMessage('e1', 'edit', 'updated'),
+			latest,
+		], undefined, { force: true });
+		expect(JSON.stringify(stale[1])).toContain('Stale read: file changed after this result');
+	});
+
+	it('marks reads stale after hashline edit patches and ignores incomplete newer reads', async () => {
+		const summarize = vi.fn((_request: SummaryRequest) => 'summary');
+		const transform = compact({ summarize, dedupeReads: true });
+		const content = 'same contents '.repeat(80);
+		const firstCall = toolCallMessage('r1', 'read', { path: 'src/a.ts' });
+		const firstResult = toolResultMessage('r1', 'read', content);
+
+		const stale = await transform([
+			firstCall,
+			firstResult,
+			toolCallMessage('e1', 'edit', {
+				patch: '[src/a.ts#ABCD]\nSWAP 1.=1:\n+const a = 2;',
+			}),
+			toolResultMessage('e1', 'edit', '[src/a.ts#EF01]\nSWAP 1.=1:'),
+			latest,
+		], undefined, { force: true });
+		expect(JSON.stringify(stale[1])).toContain('Stale read: file changed after this result');
+
+		const incomplete = await transform([
+			firstCall,
+			firstResult,
+			toolCallMessage('r2', 'read', { path: 'src/a.ts' }),
+			toolResultMessage('r2', 'read', 'partial contents', { details: { truncated: true } }),
+			latest,
+		], undefined, { force: true });
+		const prompt = summarize.mock.calls.at(-1)?.[0].prompt ?? '';
+		expect(prompt).toContain('same contents');
+		expect(prompt).not.toContain('Duplicate read elided');
+		expect(JSON.stringify(incomplete)).not.toContain('Duplicate read elided');
+	});
+
+	it('records pinned reads as stale when a later mutation exists', async () => {
+		const firstCall = toolCallMessage('r1', 'read', { path: 'src/a.ts' });
+		const firstResult = toolResultMessage('r1', 'read', 'same contents '.repeat(80));
+		const pinnedCall = toolCallMessage('r2', 'read', { path: 'src/a.ts' });
+		const pinnedResult = toolResultMessage('r2', 'read', 'same contents '.repeat(80));
+		const output = await compact({
+			summarize: () => 'summary',
+			dedupeReads: true,
+			pinned: message => message === pinnedResult,
+		})([
+			firstCall,
+			firstResult,
+			pinnedCall,
+			pinnedResult,
+			toolCallMessage('e1', 'edit', { path: 'src/a.ts' }),
+			toolResultMessage('e1', 'edit', 'updated'),
+			latest,
+		], undefined, { force: true });
+		expect(JSON.stringify(output)).not.toContain('Duplicate read elided');
+		expect(output[1]).toMatchObject({
+			role: 'toolResult',
+			content: [{ type: 'text', text: expect.stringContaining('Stale read: file changed after this result') }],
+		});
+		expect(JSON.stringify(output[3])).toContain('same contents');
+	});
+
+	it('keeps skill results and pinned reads protected from deduplication', async () => {
+		const firstCall = toolCallMessage('r1', 'read', { path: 'src/a.ts' });
+		const same = 'same contents '.repeat(80);
+		const firstResult = toolResultMessage('r1', 'read', same);
+		const secondCall = toolCallMessage('r2', 'read', { path: 'src/a.ts' });
+		const secondResult = toolResultMessage('r2', 'read', same);
+		const output = await compact({ summarize: () => 'summary', dedupeReads: true, pinned: message => message === firstResult })(
+			[firstCall, firstResult, secondCall, secondResult, latest],
+			undefined,
+			{ force: true },
+		);
+		expect(JSON.stringify(output.find(message => message.role === 'toolResult' && message.toolCallId === 'r1'))).toContain('same contents');
+	});
+
+	it('carries the previous summary and open tasks into incremental compaction checkpoints', async () => {
+		const prior = 'Goal: finish release. Open tasks: verify compaction.';
+		const source = [
+			{
+				role: 'user' as const,
+				content: `[Context Compaction]\n\n${prior}`,
+				timestamp: 1,
+				metadata: { kind: 'compaction-summary' },
+			},
+			user('x'.repeat(40_000)),
+			latest,
+		];
+		const summarize = vi.fn((_request: SummaryRequest) => 'Updated summary: Open tasks: verify compaction.');
+		let checkpoint: CompactionCheckpoint | undefined;
+		const output = await compact({ summarize, onCheckpoint: value => { checkpoint = value; } })(source);
+		expect(summarize).toHaveBeenCalledOnce();
+		expect(summarize.mock.calls[0]?.[0].messages.every(message => message.role !== 'user' || !message.metadata?.kind)).toBe(true);
+		expect(summarize.mock.calls[0]?.[0].prompt).toContain('<previous-summary>');
+		expect(summarize.mock.calls[0]?.[0].prompt).toContain('Open tasks: verify compaction');
+		expect(output[0]?.metadata).toMatchObject({ kind: 'compaction-summary' });
+		expect(extractCompactionSummary(output)).toContain('Updated summary');
+		expect(checkpoint?.summary).toContain('Updated summary');
+	});
+
+	it('bounds summary prompt input to the summarizer context window while preserving artifact references', async () => {
+		const summaryModel: Model = { ...model, id: 'small', contextWindow: 1024 };
+		const huge = user('h'.repeat(300_000) + '\nartifact://123]...\nartifact://456\n');
+		let capturedPrompt = '';
+		registerProvider({
+			name: summaryModel.provider,
+			stream(_model, context) {
+				const first = context.messages[0];
+				capturedPrompt = typeof first?.content === 'string' ? first.content : '';
+				const events = new AssistantMessageEventStream();
+				const summary: AssistantMessage = {
+					role: 'assistant',
+					provider: summaryModel.provider,
+					model: summaryModel.id,
+					timestamp: Date.now(),
+					content: [{ type: 'text', text: 'short summary' }],
+					stopReason: 'stop',
+					usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2 },
+				};
+				events.push({ type: 'done', reason: 'stop', message: summary });
+				events.end(summary);
+				return events;
+			},
+		});
+		const transform = createAgentCompaction({
+			contextWindow: 8192,
+			keepRecentTokens: 1,
+			summaryModel,
+		}, () => model, () => 'test-key');
+		try {
+			const output = await transform([huge, latest]);
+			expect(JSON.stringify(output)).toContain('short summary');
+			expect(capturedPrompt).toContain('truncated');
+			expect(capturedPrompt).toContain('artifact://123');
+			expect(capturedPrompt).not.toContain('artifact://123]');
+			expect(capturedPrompt).toContain('artifact://456');
+			expect(estimateTokens(capturedPrompt)).toBeLessThan(1024);
+		} finally {
+			unregisterProvider(summaryModel.provider);
+		}
+	});
+
+	it('protects a recent 40K tool-output window on large windows and scales it down', async () => {
+		const largeWindow = 131_072;
+		const older = 'a'.repeat(100_000);
+		const recent = 'b'.repeat(140_000);
+		const protectedSummarize = vi.fn(() => 'summary');
+		await createAgentCompaction({
+			contextWindow: largeWindow,
+			keepRecentTokens: 1,
+			pruneCacheIdleMs: 0,
+			summarize: protectedSummarize,
+		}, () => model, () => undefined)([
+			user('start'),
+			toolCallMessage('a', 'read', { path: 'a.txt' }),
+			toolResultMessage('a', 'read', older),
+			toolCallMessage('b', 'read', { path: 'b.txt' }),
+			toolResultMessage('b', 'read', recent),
+			user('z'.repeat(300_000)),
+			latest,
+		]);
+		expect(protectedSummarize).toHaveBeenCalledOnce();
+
+		const scaledSummarize = vi.fn(() => 'summary');
+		const scaled = await createAgentCompaction({
+			contextWindow: 32_768,
+			keepRecentTokens: 1,
+			pruneCacheIdleMs: 0,
+			summarize: scaledSummarize,
+		}, () => model, () => undefined)([
+			user('start'),
+			toolCallMessage('c', 'read', { path: 'c.txt' }),
+			toolResultMessage('c', 'read', 'c'.repeat(32_000)),
+			toolCallMessage('d', 'read', { path: 'd.txt' }),
+			toolResultMessage('d', 'read', 'd'.repeat(80_000)),
+			latest,
+		]);
+		expect(scaledSummarize).not.toHaveBeenCalled();
+		expect(JSON.stringify(scaled[2])).toContain('[Earlier tool output abbreviated]');
+		expect(JSON.stringify(scaled[4])).not.toContain('[Earlier tool output abbreviated]');
+	});
+
+	it('exposes bounded overflow recovery and cache-reuse accounting', async () => {
+		const info = getCompactionTransformInfo(compact({ autoContinue: false, maxOverflowRetries: 99 }));
+		expect(info).toMatchObject({ autoContinue: false, maxOverflowRetries: 3, compacted: false });
+		const usage = { input: 1_000, output: 100, cacheRead: 800, cacheWrite: 100, totalTokens: 1_100 };
+		expect(cacheReuseFromUsage('anthropic', usage)).toMatchObject({
+			promptTokens: 1_900,
+			cacheReadTokens: 800,
+			cacheWriteTokens: 100,
+		});
+		expect(cacheReuseFromUsage('openai', usage).cacheReuseRatio).toBeCloseTo(0.8, 8);
+	});
 });
 
 
@@ -291,6 +560,37 @@ it('accounts for fixed inputs, attachments, memory and reserved reply space', ()
 	expect(report.role).toBeGreaterThan(0);
 	expect(report.tools).toBeGreaterThan(0);
 	expect(report.remaining).toBe(6144 - report.fixed - 1207);
+});
+
+it('accounts for tool output separately from message history without double counting', () => {
+	const messages: Message[] = [{
+		role: 'toolResult',
+		toolCallId: 'call',
+		toolName: 'grep',
+		timestamp: 1,
+		isError: false,
+		content: [{ type: 'text', text: 'abcd' }],
+	}];
+	const report = inspectContextBudget({ messages }, { contextWindow: 1024, countTokens: text => text.length });
+	expect(report.toolOutputs).toBeGreaterThan(4);
+	expect(report.history).toBe(0);
+	expect(report.estimated).toBe(report.fixed + report.history + report.toolOutputs + report.attachments);
+});
+
+it('counts attachments embedded in tool results as tool output rather than history', () => {
+	const messages: Message[] = [{
+		role: 'toolResult',
+		toolCallId: 'image',
+		toolName: 'grep',
+		timestamp: 1,
+		isError: false,
+		content: [{ type: 'image', data: 'YQ==', mimeType: 'image/png' }],
+	}];
+	const report = inspectContextBudget({ messages }, { contextWindow: 4096, countTokens: text => text.length });
+	expect(report.toolOutputs).toBeGreaterThanOrEqual(1200);
+	expect(report.attachments).toBe(0);
+	expect(report.history).toBe(0);
+	expect(report.estimated).toBe(report.fixed + report.toolOutputs);
 });
 
 it('rejects a cached summary when newly pinned content would disappear', async () => {

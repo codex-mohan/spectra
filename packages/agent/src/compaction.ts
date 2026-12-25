@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { getProvider, getProviderEnvApiKey, initProviders, stream } from '@mohanscodex/spectra-ai';
-import type { AssistantMessage, Context, Message, Model, ToolResultMessage, Usage } from '@mohanscodex/spectra-ai';
+import type { AssistantMessage, Context, Message, Model, ToolCall, ToolResultMessage, Usage } from '@mohanscodex/spectra-ai';
 import { BudgetExceededError, type RunBudget } from './limits.js';
 
 const DEFAULT_RESERVE_TOKENS = 16_384;
@@ -15,6 +15,23 @@ const EMERGENCY_PRUNE_PREVIEWS = [2_000, 512, PRUNE_PREVIEW_CHARS, 0] as const;
 const EMERGENCY_PRUNE_MARKER = '[Tool output abbreviated to fit the context window]';
 const IMAGE_TOKEN_ESTIMATE = 1_200;
 const MESSAGE_FRAMING_TOKENS = 4;
+const COMPACTION_SUMMARY_PREFIX = '[Context Compaction]\n\n';
+const COMPACTION_TRANSFORM = Symbol.for('spectra.compaction-transform');
+const DEFAULT_MAX_OVERFLOW_RETRIES = 1;
+const MAX_OVERFLOW_RETRIES = 3;
+const DUPLICATE_READ_NOTICE = '[Duplicate read elided: unchanged since a newer read of this file]';
+const SUPERSEDED_READ_NOTICE = '[Superseded by a newer read of this file]';
+const SUPERSEDED_FULL_READ_NOTICE = '[Superseded by a newer full read of this file]';
+const STALE_READ_NOTICE = '[Stale read: file changed after this result. Re-read before relying on it]';
+const APPLY_PATCH_HEADER_RE = /^\*\*\* (?:Add|Update|Delete|Move to) File: (.+)$/gm;
+const UNIFIED_PATCH_HEADER_RE = /^\+\+\+ (?:b\/)?(.+)$/gm;
+const HASHLINE_PATCH_HEADER_RE = /^\s*\[([^\r\n#\]]+?)(?:#[0-9a-fA-F]{4})?\]\s*$/gm;
+const MUTATION_TOOLS = new Set(['write', 'edit', 'patch', 'apply_patch', 'multiedit', 'write_file', 'edit_file']);
+const SUMMARY_TOOL_RESULT_MAX_CHARS = 2_000;
+const READ_RANGE_PART_RE = /^L?\d+(?:(?:[-+]|\.\.)L?\d+|-|\.\.)?$/i;
+const READ_SELECTOR_RE = /^(?:raw|conflicts|L?\d+(?:(?:[-+]|\.\.)L?\d+|-|\.\.)?(?:,L?\d+(?:(?:[-+]|\.\.)L?\d+|-|\.\.)?)*)$/i;
+const SUMMARY_PROMPT_OVERHEAD_TOKENS = 64;
+const SUMMARY_MESSAGE_OVERHEAD_TOKENS = 2;
 
 const SUMMARY_PROMPT = `Summarize the conversation prefix for continued work using these section headings: Goal, Decisions, Constraints, Evidence, Open tasks, Next steps. Preserve:
 - The user's current goal and explicit requirements
@@ -22,6 +39,9 @@ const SUMMARY_PROMPT = `Summarize the conversation prefix for continued work usi
 - Files read, created, or modified, including relevant paths
 - Tool results and errors that affect the remaining work
 - Current progress and concrete next steps
+- Outstanding tasks, marking completed items done and carrying unfinished items forward
+
+If a previous summary is provided, update it instead of starting over. Preserve still-relevant decisions, evidence, and unfinished tasks. Remove only details that are clearly superseded.
 
 Do not invent facts. Do not continue the task. Return only the summary.
 
@@ -32,6 +52,8 @@ export interface CompactionCheckpoint {
 	sourceLength: number;
 	sourceHash: string;
 	messages: Message[];
+	/** Summary carried out of the checkpoint for incremental updates. */
+	summary?: string;
 }
 
 export interface SummaryRequest {
@@ -48,6 +70,14 @@ export interface CompactionOptions extends CompactionCallbacks {
 	pinned?: (message: Message) => boolean;
 	/** Abbreviate old text results during compaction. Set false to disable. */
 	pruneToolOutputs?: boolean;
+	/** Elide superseded or stale `read` results and deduplicate repeated reads during compaction. */
+	dedupeReads?: boolean;
+	/** Override how tool calls are grouped for read supersession. */
+	supersedeKey?: (toolName: string, args: Record<string, unknown>) => string | undefined;
+	/** Whether a keyed read result covers the entire target. Defaults to detecting truncated reads. */
+	supersedeComplete?: (message: ToolResultMessage) => boolean;
+	/** Override how successful tool calls identify mutated file paths. */
+	mutationKeys?: (toolName: string, args: Record<string, unknown>) => readonly string[] | undefined;
 	/** Protect recent tool output from a prune-only reduction. Defaults to a value scaled from available room and capped at 40,000 tokens. */
 	pruneProtectTokens?: number;
 	/** Require meaningful estimated savings before committing a prune-only reduction. Defaults to a value scaled from available room and capped at 20,000 tokens. */
@@ -60,6 +90,12 @@ export interface CompactionOptions extends CompactionCallbacks {
 	pruneCacheIdleMs?: number;
 	/** Use an explicit secondary model instead of the session model. */
 	summaryModel?: Model;
+	/** Merge this summary into the next compaction when no summary message is already present. */
+	previousSummary?: string;
+	/** Continue once after a successful compaction when a response does not end with a terminal text answer. */
+	autoContinue?: boolean;
+	/** Maximum forced compactions after a provider reports context overflow. Defaults to 1; set 0 to disable. */
+	maxOverflowRetries?: number;
 	/** Shared ledger charged for provider summary attempts, tokens, cost and deadline. */
 	budget?: RunBudget;
 	/** Supply a local or custom summarizer instead of making a provider call. */
@@ -105,6 +141,40 @@ export interface CompactionCallbacks {
 export interface MessageEstimateOptions {
 	countTokens?: (text: string) => number;
 	excludeOpaqueReasoning?: boolean;
+}
+
+export interface CompactionTriggerOptions {
+	/** Ignore the normal threshold, for example after a provider reports context overflow. */
+	force?: boolean;
+}
+
+export type CompactionTransformFn = (
+	messages: Message[],
+	signal?: AbortSignal,
+	trigger?: CompactionTriggerOptions,
+) => Promise<Message[]>;
+
+export interface CompactionTransformInfo {
+	/** Whether the agent may resume once after compaction when a response is not terminal. */
+	readonly autoContinue: boolean;
+	/** Maximum forced compactions after the provider reports context overflow. */
+	readonly maxOverflowRetries: number;
+	/** Set by the most recent transform call when it actually reduced the working context. */
+	compacted: boolean;
+}
+
+export function getCompactionTransformInfo(fn: unknown): CompactionTransformInfo | undefined {
+	if (typeof fn !== 'function') return undefined;
+	const info = (fn as unknown as Record<symbol, unknown>)[COMPACTION_TRANSFORM];
+	return info && typeof info === 'object' ? info as CompactionTransformInfo : undefined;
+}
+
+export interface CacheReuseMetrics {
+	promptTokens: number;
+	cacheReadTokens: number;
+	cacheWriteTokens: number;
+	/** Fraction of prompt tokens served from the provider cache, clamped to 0..1. */
+	cacheReuseRatio: number;
 }
 
 
@@ -195,6 +265,18 @@ export function promptTokensFromUsage(provider: string, usage: Usage): number {
 	return Math.max(input, derivedPrompt);
 }
 
+export function cacheReuseFromUsage(provider: string, usage: Usage): CacheReuseMetrics {
+	const promptTokens = promptTokensFromUsage(provider, usage);
+	const cacheReadTokens = validUsageNumber(usage.cacheRead);
+	const cacheWriteTokens = validUsageNumber(usage.cacheWrite);
+	return {
+		promptTokens,
+		cacheReadTokens,
+		cacheWriteTokens,
+		cacheReuseRatio: promptTokens > 0 ? Math.min(1, cacheReadTokens / promptTokens) : 0,
+	};
+}
+
 export function latestProviderPromptTokens(messages: readonly Message[]): number {
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index];
@@ -249,19 +331,24 @@ export function inspectContextBudget(context: Context, options: CompactionOption
 	const tools = context.tools?.length ? count(stringify(context.tools)) : 0;
 	const memory = count(options.memoryText ?? '');
 	let attachments = 0;
+	let toolOutputs = 0;
 	for (const message of context.messages) {
+		if (message.role === 'toolResult') {
+			toolOutputs += estimateMessageTokens(message, { ...options, excludeOpaqueReasoning: true });
+			continue;
+		}
 		if (message.role === 'assistant' || typeof message.content === 'string') continue;
 		for (const block of message.content) {
 			if (block.type === 'image') attachments += IMAGE_TOKEN_ESTIMATE;
 			if (block.type === 'file') attachments += estimateFileBlock(block, count);
 		}
 	}
-	const history = estimateTotalTokens(context.messages, { ...options, excludeOpaqueReasoning: true }) - attachments;
+	const history = estimateTotalTokens(context.messages, { ...options, excludeOpaqueReasoning: true }) - attachments - toolOutputs;
 	const fixed = Math.max(instructions + role + tools + memory, options.nonMessageTokens ?? 0);
-	const estimated = fixed + history + attachments;
+	const estimated = fixed + history + toolOutputs + attachments;
 	const provider = latestProviderPromptTokens(context.messages);
 	const budget = resolveCompactionBudget(options.contextWindow, options);
-	return { instructions, role, tools, memory, history, attachments, fixed, estimated, provider,
+	return { instructions, role, tools, memory, history, toolOutputs, attachments, fixed, estimated, provider,
 		reply: budget?.reserveTokens, threshold: budget?.thresholdTokens,
 		remaining: budget ? budget.thresholdTokens - Math.max(estimated, provider) : undefined };
 }
@@ -348,11 +435,312 @@ function serializeMessage(message: Message): string {
 		if (block.type === 'image') return '[image]';
 		return `[file: ${block.filename}]`;
 	}).join('\n');
-	return `Tool result (${message.toolName}${message.isError ? ', error' : ''}):\n${content}`;
+	return `Tool result (${message.toolName}${message.isError ? ', error' : ''}):\n${truncateToolResultForSummary(content)}`;
 }
 
-export function buildCompactionPrompt(messages: readonly Message[]): string {
-	return SUMMARY_PROMPT + messages.map(serializeMessage).join('\n\n');
+function safeSlice(text: string, end: number): string {
+	if (end <= 0) return '';
+	if (end >= text.length) return text;
+	let safeEnd = end;
+	const last = text.charCodeAt(safeEnd - 1);
+	if (last >= 0xd800 && last <= 0xdbff) safeEnd--;
+	return text.slice(0, safeEnd);
+}
+
+function truncateToolResultForSummary(text: string): string {
+	if (text.length <= SUMMARY_TOOL_RESULT_MAX_CHARS) return text;
+	const tail = `\n[... ${text.length - SUMMARY_TOOL_RESULT_MAX_CHARS} more characters truncated]`;
+	const body = `${safeSlice(text, SUMMARY_TOOL_RESULT_MAX_CHARS)}${tail}`;
+	const refs = artifactRefs(text)
+		.filter((ref) => !body.includes(ref));
+	return refs.length > 0 ? `${body}\n${refs.join('\n')}` : body;
+}
+
+function normalizeCompactionPath(input: string): string {
+	return input.trim().replace(/\\/g, '/').replace(/^\.\/+/, '');
+}
+
+function splitCompactionReadPath(input: string): { path: string; selector?: string } {
+	const colon = input.lastIndexOf(':');
+	if (colon <= 0) return { path: input };
+	const suffix = input.slice(colon + 1);
+	if (!READ_SELECTOR_RE.test(suffix)) return { path: input };
+	let base = input.slice(0, colon);
+	let selector = suffix;
+	const inner = base.lastIndexOf(':');
+	if (inner > 0) {
+		const innerSuffix = base.slice(inner + 1);
+		const innerAlternate = /^(?:raw|conflicts)$/i.test(innerSuffix);
+		const outerAlternate = /^(?:raw|conflicts)$/i.test(suffix);
+		const innerRange = innerSuffix.split(',').every((part) => READ_RANGE_PART_RE.test(part));
+		const outerRange = suffix.split(',').every((part) => READ_RANGE_PART_RE.test(part));
+		if ((innerAlternate && outerRange) || (innerRange && outerAlternate)) {
+			selector = `${innerSuffix}:${suffix}`;
+			base = base.slice(0, inner);
+		}
+	}
+	return { path: base, selector };
+}
+
+function defaultReadSupersedeKey(toolName: string, args: Record<string, unknown>): string | undefined {
+	if (toolName.toLowerCase() !== 'read') return undefined;
+	const value = args.path;
+	if (typeof value !== 'string' || value.length === 0 || value.includes('://')) return undefined;
+	const split = splitCompactionReadPath(value);
+	const base = normalizeCompactionPath(split.path);
+	if (!base) return undefined;
+	const offset = typeof args.offset === 'number' && Number.isFinite(args.offset)
+		? Math.max(1, Math.floor(args.offset))
+		: undefined;
+	const limit = typeof args.limit === 'number' && Number.isFinite(args.limit)
+		? Math.max(1, Math.floor(args.limit))
+		: undefined;
+	const selectors = [
+		split.selector?.toLowerCase(),
+		offset !== undefined || limit !== undefined
+			? `${offset ?? 1}..${limit !== undefined ? (offset ?? 1) + limit - 1 : ''}`
+			: undefined,
+	].filter((part): part is string => Boolean(part));
+	if (selectors.length === 0) return base;
+	const selector = selectors.join(':');
+	const alternate = selectors.some((part) => /(?:^|:)(?:raw|conflicts)(?:$|:)/i.test(part));
+	return `${base}${alternate ? '\u0001' : '\u0000'}${selector}`;
+}
+
+function readKeyBase(key: string): string {
+	const range = key.indexOf('\u0000');
+	const alternate = key.indexOf('\u0001');
+	if (range >= 0 && (alternate < 0 || range < alternate)) return key.slice(0, range);
+	return alternate >= 0 ? key.slice(0, alternate) : key;
+}
+
+function defaultMutationKeys(toolName: string, args: Record<string, unknown>): readonly string[] | undefined {
+	const name = toolName.toLowerCase();
+	if (!MUTATION_TOOLS.has(name)) return undefined;
+	const paths = new Set<string>();
+	const add = (value: unknown) => {
+		if (typeof value !== 'string' || !value.trim() || value.includes('://')) return;
+		const cleaned = value.trim().replace(/^\*+\s*(?:(?:Add|Update|Delete|Move to)\s+)?(?:File:\s*)?/i, '');
+		const normalized = normalizeCompactionPath(cleaned);
+		if (normalized) paths.add(normalized);
+	};
+	for (const key of ['path', 'file_path', 'file', 'filename', 'target']) add(args[key]);
+	if (Array.isArray(args.edits)) {
+		for (const edit of args.edits) {
+			if (!edit || typeof edit !== 'object') continue;
+			const record = edit as Record<string, unknown>;
+			add(record.path);
+			add(record.file_path);
+			add(record.file);
+		}
+	}
+	if (name === 'apply_patch' || name === 'patch' || name === 'edit') {
+		for (const key of ['patch', 'input', 'diff', 'text']) {
+			const value = args[key];
+			if (typeof value !== 'string') continue;
+			for (const match of value.matchAll(new RegExp(APPLY_PATCH_HEADER_RE.source, 'gm'))) add(match[1]);
+			for (const match of value.matchAll(new RegExp(UNIFIED_PATCH_HEADER_RE.source, 'gm'))) add(match[1]);
+			for (const match of value.matchAll(new RegExp(HASHLINE_PATCH_HEADER_RE.source, 'gm'))) add(match[1]);
+		}
+	}
+	return paths.size > 0 ? [...paths] : undefined;
+}
+
+function toolResultText(message: ToolResultMessage): string {
+	return message.content
+		.filter((block): block is Extract<ToolResultMessage['content'][number], { type: 'text' }> => block.type === 'text')
+		.map((block) => block.text)
+		.join('\n');
+}
+
+function readResultLooksComplete(message: ToolResultMessage): boolean {
+	if (message.isError) return false;
+	const details = message.details && typeof message.details === 'object'
+		? message.details as Record<string, unknown>
+		: undefined;
+	if (details) {
+		if (details.complete === false || details.truncated === true || details.summary === true) return false;
+		const truncation = details.truncation;
+		if (truncation && typeof truncation === 'object' && (truncation as Record<string, unknown>).truncated === true) return false;
+	}
+	const text = toolResultText(message);
+	if (!text) return message.content.some((block) => block.type === 'image');
+	if (/\|\s*directory\]/.test(text.slice(0, 512))) return false;
+	return !/(?:\[Output truncated\b|lines elided; re-read required ranges|\[Output truncated after|first selected line exceeds)/i.test(text);
+}
+
+function artifactRefs(text: string): string[] {
+	const refs = text.match(/artifact:\/\/[^\s"'<>\[\]{}()]+/g) ?? [];
+	return [...new Set(refs.map((ref) => ref.replace(/[.,;:!?]+$/, '')).filter(Boolean))];
+}
+
+function withArtifactRefs(notice: string, source: string): string {
+	const refs = artifactRefs(source);
+	return refs.length > 0 ? `${notice}\n${refs.join('\n')}` : notice;
+}
+
+function readContentFingerprint(message: ToolResultMessage): string {
+	const hash = createHash('sha256').update(toolResultText(message));
+	const nonText = message.content.filter((block) => block.type !== 'text');
+	if (nonText.length > 0) hash.update('\u0000').update(JSON.stringify(nonText));
+	return hash.digest('hex');
+}
+
+function pathAffected(paths: ReadonlySet<string>, base: string): boolean {
+	if (paths.has(base)) return true;
+	for (const path of paths) {
+		if (path.endsWith(`/${base}`) || base.endsWith(`/${path}`)) return true;
+	}
+	return false;
+}
+
+interface NewerReadState {
+	success: boolean;
+	complete: boolean;
+	fingerprint: string;
+	stale: boolean;
+}
+
+interface ReadRefreshPlan {
+	messages: Message[];
+	changed: number;
+	saved: number;
+}
+
+function planReadRefresh(messages: readonly Message[], options: CompactionOptions): ReadRefreshPlan | undefined {
+	if (options.dedupeReads === false) return undefined;
+	const countTokens = options.countTokens ?? estimateTokens;
+	const calls = new Map<string, ToolCall>();
+	for (const message of messages) {
+		if (message.role !== 'assistant') continue;
+		for (const block of message.content) {
+			if (block.type === 'toolCall') calls.set(block.id, block);
+		}
+	}
+	const mutationsAt = new Map<number, string[]>();
+	for (let index = 0; index < messages.length; index++) {
+		const message = messages[index]!;
+		if (message.role !== 'toolResult' || message.isError) continue;
+		const call = calls.get(message.toolCallId);
+		if (!call) continue;
+		const raw = options.mutationKeys
+			? options.mutationKeys(call.name, call.arguments)
+			: defaultMutationKeys(call.name, call.arguments);
+		if (!raw?.length) continue;
+		const paths = [...new Set(raw.map(normalizeCompactionPath).filter(Boolean))];
+		if (paths.length > 0) mutationsAt.set(index, paths);
+	}
+
+	const supersedeKey = options.supersedeKey ?? defaultReadSupersedeKey;
+	const supersedeComplete = options.supersedeComplete ?? readResultLooksComplete;
+	const pinned = pinnedMessages(messages, options.pinned);
+	const newer = new Map<string, NewerReadState>();
+	const mutated = new Set<string>();
+	const replacements = new Map<number, Message>();
+	let changed = 0;
+	let saved = 0;
+
+	for (let index = messages.length - 1; index >= 0; index--) {
+		for (const path of mutationsAt.get(index) ?? []) mutated.add(path);
+		const message = messages[index]!;
+		if (message.role !== 'toolResult' || message.isError) continue;
+		const call = calls.get(message.toolCallId);
+		if (!call) continue;
+		const key = supersedeKey(call.name, call.arguments);
+		if (!key) continue;
+		const originalText = toolResultText(message);
+		if (!originalText) continue;
+
+		const base = readKeyBase(key);
+		const separator = key.length > base.length ? key[base.length] : undefined;
+		const same = newer.get(key);
+		const parent = separator === '\u0000' ? newer.get(base) : undefined;
+		const complete = supersedeComplete(message);
+		const fingerprint = readContentFingerprint(message);
+		const staleByMutation = pathAffected(mutated, base);
+		const preserve = pinned.has(message) || isProtectedToolResult(message);
+		if (!preserve) {
+			let replacementText: string | undefined;
+			let compactKind: string | undefined;
+
+			if (same?.success && same.complete && !same.stale) {
+				if (same.fingerprint === fingerprint) {
+					replacementText = DUPLICATE_READ_NOTICE;
+					compactKind = 'duplicate-read';
+				} else {
+					replacementText = SUPERSEDED_READ_NOTICE;
+					compactKind = 'superseded-read';
+				}
+			} else if (staleByMutation || same?.stale) {
+				replacementText = withArtifactRefs(STALE_READ_NOTICE, originalText);
+				compactKind = 'stale-read';
+			} else if (separator === '\u0000' && parent?.success && parent.complete && !parent.stale) {
+				replacementText = SUPERSEDED_FULL_READ_NOTICE;
+				compactKind = 'superseded-full-read';
+			}
+
+			if (replacementText) {
+				const before = estimateMessageTokens(message, { countTokens, excludeOpaqueReasoning: true });
+				const next: ToolResultMessage = {
+					...message,
+					content: [{ type: 'text', text: replacementText }],
+					metadata: { ...message.metadata, compactKind },
+				};
+				const after = estimateMessageTokens(next, { countTokens, excludeOpaqueReasoning: true });
+				if (after < before) {
+					replacements.set(index, next);
+					saved += before - after;
+					changed++;
+				}
+			}
+		}
+
+		if (!same || (!same.complete && complete)) {
+			newer.set(key, {
+				success: true,
+				complete,
+				fingerprint,
+				stale: staleByMutation,
+			});
+		}
+	}
+
+	if (changed === 0) return undefined;
+	return {
+		messages: messages.map((message, index) => replacements.get(index) ?? message),
+		changed,
+		saved,
+	};
+}
+
+function escapeSummaryBoundaryTags(summary: string): string {
+	return summary.replace(/<\s*\/?\s*(?:previous-summary|conversation)\s*>/gi, '[tag removed]');
+}
+
+export function isCompactionSummaryMessage(message: Message): boolean {
+	if (message.role !== 'user') return false;
+	if (message.metadata?.kind === 'compaction-summary') return true;
+	return typeof message.content === 'string' && message.content.startsWith(COMPACTION_SUMMARY_PREFIX);
+}
+
+export function extractCompactionSummary(messages: readonly Message[]): string | undefined {
+	for (let index = messages.length - 1; index >= 0; index--) {
+		const message = messages[index];
+		if (!message || !isCompactionSummaryMessage(message) || typeof message.content !== 'string') continue;
+		const summary = message.content.startsWith(COMPACTION_SUMMARY_PREFIX)
+			? message.content.slice(COMPACTION_SUMMARY_PREFIX.length).trim()
+			: message.content.trim();
+		if (summary) return summary;
+	}
+	return undefined;
+}
+
+export function buildCompactionPrompt(messages: readonly Message[], previousSummary?: string): string {
+	const summary = previousSummary?.trim();
+	const previous = summary
+		? `<previous-summary>\n${escapeSummaryBoundaryTags(summary)}\n</previous-summary>\n\n`
+		: '';
+	return SUMMARY_PROMPT + previous + messages.map(serializeMessage).join('\n\n');
 }
 
 function pinnedMessages(prefix: readonly Message[], pinned?: CompactionOptions['pinned']): Set<Message> {
@@ -369,15 +757,131 @@ function pinnedMessages(prefix: readonly Message[], pinned?: CompactionOptions['
 	return keep;
 }
 
+function truncateTextToTokens(
+	text: string,
+	maxTokens: number,
+	countTokens: TokenCounter,
+): string {
+	if (maxTokens <= 0) return '';
+	if (countTokens(text) <= maxTokens) return text;
+	let low = 0;
+	let high = text.length;
+	while (low < high) {
+		const mid = Math.ceil((low + high) / 2);
+		if (countTokens(text.slice(0, mid)) <= maxTokens) low = mid;
+		else high = mid - 1;
+	}
+	return safeSlice(text, low);
+}
+
+function boundedSerializedText(
+	text: string,
+	maxTokens: number,
+	countTokens: TokenCounter,
+): string {
+	if (maxTokens <= 0) return '';
+	if (countTokens(text) <= maxTokens) return text;
+	const refs = artifactRefs(text);
+	const render = (marker: string, includeRefs: boolean): string | undefined => {
+		const suffix = includeRefs && refs.length > 0 ? `${marker}\n${refs.join('\n')}` : marker;
+		const suffixTokens = countTokens(suffix);
+		if (suffixTokens >= maxTokens) return undefined;
+		return truncateTextToTokens(text, maxTokens - suffixTokens, countTokens) + suffix;
+	};
+	return render('\n[... truncated to fit summary input ...]', true)
+		?? render('\n[... truncated ...]', true)
+		?? render('\n[... truncated ...]', false)
+		?? '';
+}
+
+function buildBoundedCompactionPrompt(
+	messages: readonly Message[],
+	previousSummary: string | undefined,
+	maxTokens: number,
+	countTokens: TokenCounter,
+): string {
+	const summary = previousSummary?.trim();
+	const escapedPrevious = summary ? escapeSummaryBoundaryTags(summary) : '';
+	const initialPreviousHeader = escapedPrevious
+		? `<previous-summary>\n${escapedPrevious}\n</previous-summary>\n\n`
+		: '';
+	let previous = escapedPrevious;
+	if (escapedPrevious && countTokens(initialPreviousHeader) > Math.floor(maxTokens * 0.35)) {
+		const wrapperTokens = countTokens('<previous-summary>\n\n</previous-summary>\n\n');
+		const previousBudget = Math.max(1, Math.min(
+			countTokens(escapedPrevious),
+			Math.floor(maxTokens * 0.35) - wrapperTokens,
+		));
+		previous = boundedSerializedText(escapedPrevious, previousBudget, countTokens);
+	}
+	const boundedPrevious = previous
+		? `<previous-summary>\n${previous}\n</previous-summary>\n\n`
+		: '';
+	const baseTokens = countTokens(SUMMARY_PROMPT) + countTokens(boundedPrevious) + SUMMARY_PROMPT_OVERHEAD_TOKENS;
+	const messageOverhead = messages.length * SUMMARY_MESSAGE_OVERHEAD_TOKENS;
+	const available = maxTokens - baseTokens - messageOverhead;
+	if (available < messages.length) {
+		throw new Error(`Compaction summary input cannot fit ${messages.length} messages within ${maxTokens} tokens`);
+	}
+
+	const serialized = messages.map(serializeMessage);
+	const needs = serialized.map(countTokens);
+	const totalSerialized = needs.reduce((sum, tokens) => sum + tokens, 0);
+	let allocations: number[];
+	if (totalSerialized <= available) {
+		allocations = [...needs];
+	} else {
+		allocations = new Array<number>(serialized.length).fill(0);
+		let remaining = available;
+		let open = needs.map((_, index) => index).filter((index) => needs[index]! > 0);
+		while (remaining > 0 && open.length > 0) {
+			const share = Math.max(1, Math.floor(remaining / open.length));
+			let progressed = false;
+			for (const index of open) {
+				const grant = Math.min(needs[index]! - allocations[index]!, share);
+				if (grant <= 0) continue;
+				allocations[index] = allocations[index]! + grant;
+				remaining -= grant;
+				progressed = true;
+			}
+			open = open.filter((index) => allocations[index]! < needs[index]!);
+			if (!progressed) break;
+		}
+	}
+
+	const render = () => SUMMARY_PROMPT + boundedPrevious + serialized
+		.map((text, index) => boundedSerializedText(text, allocations[index]!, countTokens))
+		.join('\n\n');
+	let prompt = render();
+	for (let attempt = 0; attempt < 4 && countTokens(prompt) > maxTokens; attempt++) {
+		let excess = countTokens(prompt) - maxTokens;
+		const order = allocations
+			.map((tokens, index) => ({ index, tokens }))
+			.sort((left, right) => right.tokens - left.tokens);
+		for (const entry of order) {
+			if (excess <= 0) break;
+			const reducible = allocations[entry.index]!;
+			const reduction = Math.min(reducible, excess);
+			allocations[entry.index] = allocations[entry.index]! - reduction;
+			excess -= reduction;
+		}
+		prompt = render();
+	}
+	if (countTokens(prompt) > maxTokens) {
+		throw new Error(`Compaction summary input exceeds the ${maxTokens}-token budget`);
+	}
+	return prompt;
+}
+
 function replacePrefix(messages: readonly Message[], cut: number, summary: string, keep: Set<Message>, options: CompactionOptions): Message[] {
 	const text = summary.trim();
 	if (!text || cut <= 0 || cut >= messages.length || keep.size === cut) return [...messages];
 	const compacted: Message[] = [
 		{
 			role: 'user',
-			content: '[Context Compaction]\n\n' + text,
+			content: COMPACTION_SUMMARY_PREFIX + text,
 			timestamp: Date.now(),
-			metadata: { compactedMessageCount: cut - keep.size },
+			metadata: { compactedMessageCount: cut - keep.size, kind: 'compaction-summary' },
 		},
 		...messages.slice(0, cut).filter(message => keep.has(message)),
 		...messages.slice(cut),
@@ -438,8 +942,8 @@ function pruneToolResult(
 		if (block.type !== 'text') return block;
 		const currentTokens = countTokens(block.text);
 		if (currentTokens <= 0) return block;
-		const refs = [...new Set(block.text.match(/artifact:\/\/[^\s"'<>]+/g) ?? [])];
-		const preview = previewChars > 0 ? block.text.slice(0, previewChars) : '';
+		const refs = artifactRefs(block.text);
+		const preview = previewChars > 0 ? safeSlice(block.text, previewChars) : '';
 		const text = [preview, marker, ...refs].filter(Boolean).join('\n');
 		const nextTokens = countTokens(text);
 		if (nextTokens >= currentTokens || text.length >= block.text.length) return block;
@@ -492,7 +996,7 @@ function planCacheAwarePrune(
 	const countTokens = options.countTokens ?? estimateTokens;
 	const protectTokens = nonNegativeOption(
 		options.pruneProtectTokens,
-		Math.min(DEFAULT_PRUNE_PROTECT_TOKENS, Math.max(0, Math.floor(room * 0.25))),
+		Math.min(DEFAULT_PRUNE_PROTECT_TOKENS, Math.max(0, Math.floor(room * 0.5))),
 	);
 	const minimumSavings = nonNegativeOption(
 		options.pruneMinimumSavings,
@@ -657,15 +1161,31 @@ async function generateSummary(
 	throw new Error('Compaction stream ended without a completed summary');
 }
 
+function resolveOverflowRetries(value: number | undefined): number {
+	if (value === undefined) return DEFAULT_MAX_OVERFLOW_RETRIES;
+	if (!Number.isFinite(value)) return DEFAULT_MAX_OVERFLOW_RETRIES;
+	return Math.max(0, Math.min(MAX_OVERFLOW_RETRIES, Math.floor(value)));
+}
+
 export function createTransformContextFn(
 	getModel: () => CompactionModelInfo | null,
 	getApiKey: KeyResolver,
 	options: CompactionOptions = {},
 	callbacks: CompactionCallbacks = {},
-) {
-	let cached: { source: Message[]; messages: Message[] } | undefined;
+): CompactionTransformFn {
+	let cached: { source: Message[]; messages: Message[]; summary?: string } | undefined;
 	let checkpoint = options.checkpoint;
-	return async (messages: Message[], signal?: AbortSignal): Promise<Message[]> => {
+	const transformInfo: CompactionTransformInfo = {
+		autoContinue: options.autoContinue !== false,
+		maxOverflowRetries: resolveOverflowRetries(options.maxOverflowRetries),
+		compacted: false,
+	};
+	const transform = async (
+		messages: Message[],
+		signal?: AbortSignal,
+		trigger?: CompactionTriggerOptions,
+	): Promise<Message[]> => {
+		transformInfo.compacted = false;
 		let active = messages;
 		try {
 			if (checkpoint) {
@@ -674,7 +1194,11 @@ export function createTransformContextFn(
 				// A checkpoint can predate a stricter pin policy. Never restore it over newly pinned data.
 				if (sourceLength > 0 && source.length === sourceLength && fingerprint(source) === sourceHash &&
 					retainsPins(source, checkpoint.messages, options.pinned)) {
-					cached = { source, messages: [...checkpoint.messages] };
+					cached = {
+						source,
+						messages: [...checkpoint.messages],
+						summary: checkpoint.summary ?? extractCompactionSummary(checkpoint.messages),
+					};
 				}
 				checkpoint = undefined;
 			}
@@ -696,41 +1220,58 @@ export function createTransformContextFn(
 
 			// A provider count from before a reduction no longer describes the working context.
 			const newMessages = cached ? messages.slice(cached.source.length) : messages;
+			const countTokens = options.countTokens ?? estimateTokens;
 			const estimate = (items: readonly Message[]) => estimateTotalTokens(items, { ...options, excludeOpaqueReasoning: true });
 			const original = estimate(active);
-			if (Math.max(original, latestProviderPromptTokens(newMessages) - fixed) <= room) return active;
+			const force = trigger?.force === true;
+			if (!force && Math.max(original, latestProviderPromptTokens(newMessages) - fixed) <= room) return active;
 			let working = active;
+			let reduced: Message[] | undefined;
+			let summaryForCheckpoint: string | undefined;
+			const refreshed = planReadRefresh(working, options);
+			if (refreshed) working = refreshed.messages;
+			const refreshedSize = estimate(working);
+			if (refreshedSize < original && refreshedSize <= room) {
+				reduced = working;
+			}
 			const keepRecentTokens = Math.min(budget.keepRecentTokens, Math.max(1, Math.floor(room * 0.7)));
-			let cut = findCompactionCutPoint(working, keepRecentTokens, options);
+			let cut = reduced ? 0 : findCompactionCutPoint(working, keepRecentTokens, options);
 			const pinned = pinnedMessages(working, options.pinned);
 			const availableAt = (items: readonly Message[], index: number) =>
 				room - estimate(items.filter((message, i) => i >= index || pinned.has(message)));
-			let available = availableAt(working, cut);
-			// A single large result can exceed the recent-history target. Retry once
-			// with only the final group and pinned facts protected from summarization.
-			if (available <= 0 && working.length > 1) {
-				cut = safeTailStart(working, working.length - 1);
-				available = availableAt(working, cut);
-			}
-			if (available <= 0 && options.pruneToolOutputs !== false) {
-				const rescued = planEmergencyPrune(working, cut, pinned, room, cut <= 0, options);
-				if (rescued) {
-					working = rescued;
+			let available = reduced ? room - estimate(working) : availableAt(working, cut);
+			if (!reduced) {
+				// A single large result can exceed the recent-history target. Retry once
+				// with only the final group and pinned facts protected from summarization.
+				if (available <= 0 && working.length > 1) {
+					cut = safeTailStart(working, working.length - 1);
 					available = availableAt(working, cut);
 				}
+				if (available <= 0 && options.pruneToolOutputs !== false) {
+					const summaryReserve = Math.min(
+						budget.summaryMaxTokens,
+						Math.max(64, Math.floor(room * 0.2)),
+					);
+					const targetRoom = cut <= 0 ? room : Math.max(1, room - summaryReserve);
+					const rescued = planEmergencyPrune(working, cut, pinned, targetRoom, cut <= 0, options);
+					if (rescued) {
+						working = rescued;
+						available = availableAt(working, cut);
+					}
+				}
 			}
-			let reduced: Message[] | undefined;
-			if (cut <= 0) {
+			if (!reduced && cut <= 0) {
 				const size = estimate(working);
 				if (size <= room && size < original) reduced = working;
 				else throw new Error('Latest message exceeds available context after reserving fixed inputs and reply space');
-			} else {
+			} else if (!reduced) {
 				if (available <= 0) throw new Error('Pinned messages and recent history exceed compaction threshold');
 				if (cut >= working.length) throw new Error('No messages available for compaction');
 				const prefix = working.slice(0, cut);
 				const keep = new Set(prefix.filter(message => pinned.has(message)));
 				const earlier = prefix.filter(message => !keep.has(message));
-				if (!earlier.length) throw new Error('No unpinned messages available for compaction');
+				const summaryMessages = earlier.filter(message => !isCompactionSummaryMessage(message));
+				if (!summaryMessages.length) throw new Error('No unpinned messages available for compaction');
 				const prunePlan = options.pruneToolOutputs === false
 					? undefined
 					: planCacheAwarePrune(working, cut, keep, options, room);
@@ -743,35 +1284,64 @@ export function createTransformContextFn(
 						id: info.model, name: info.model, provider: info.provider, api: info.api ?? info.provider,
 						headers: info.headers, baseUrl: info.baseUrl,
 					};
+					const previousSummary = extractCompactionSummary(working) ?? cached?.summary ?? options.previousSummary;
+					const summaryWindow = model.contextWindow ?? budget.contextWindow;
+					const summaryMaxTokens = Math.max(1, Math.min(
+						budget.summaryMaxTokens,
+						available,
+						Math.floor(summaryWindow * 0.25),
+					));
+					const summaryInputLimit = Math.max(
+						256,
+						summaryWindow - summaryMaxTokens - Math.min(2_048, Math.floor(summaryWindow * 0.1)),
+					);
+					const summarySource = pruneMessagesForSummary(summaryMessages, options);
 					const request: SummaryRequest = {
-						messages: earlier, signal, maxTokens: Math.min(budget.summaryMaxTokens, available),
-						prompt: buildCompactionPrompt(pruneMessagesForSummary(earlier, options)),
+						messages: summaryMessages, signal, maxTokens: summaryMaxTokens,
+						prompt: options.summarize
+							? buildCompactionPrompt(summarySource, previousSummary)
+							: buildBoundedCompactionPrompt(summarySource, previousSummary, summaryInputLimit, countTokens),
 					};
 					const summary = await generateSummary(request, model, getApiKey, options);
 					if (signal?.aborted) return active;
-					if ((options.countTokens ?? estimateTokens)(summary) > request.maxTokens) throw new Error('Summary exceeded its output budget');
+					if (countTokens(summary) > request.maxTokens) throw new Error('Summary exceeded its output budget');
 					reduced = replacePrefix(working, cut, summary, keep, options);
 					const size = estimate(reduced);
 					if (size >= original) throw new Error('Summary did not reduce the working context');
 					if (size > room) throw new Error('Summary and retained history exceed compaction threshold');
+					summaryForCheckpoint = summary.trim();
 				}
 			}
-			cached = { source: [...messages], messages: reduced };
+			if (!reduced || estimate(reduced) >= original) return active;
+			const retainedSummary = summaryForCheckpoint ?? extractCompactionSummary(reduced) ?? cached?.summary;
+			cached = { source: [...messages], messages: reduced, summary: retainedSummary };
 			active = reduced;
+			transformInfo.compacted = true;
 			// Persistence is best-effort. Keep the reduced working copy on storage failures.
 			const onCompacted = callbacks.onCompacted ?? options.onCompacted;
 			try { await onCompacted?.(reduced); }
 			catch (error) { options.onError?.(error); }
 			if (options.onCheckpoint) {
-				await options.onCheckpoint({ sourceHash: fingerprint(messages), sourceLength: messages.length, messages: reduced });
+				await options.onCheckpoint({
+					sourceHash: fingerprint(messages),
+					sourceLength: messages.length,
+					messages: reduced,
+					...(retainedSummary ? { summary: retainedSummary } : {}),
+				});
 			}
 			return reduced;
 		} catch (error) {
-		if (error instanceof BudgetExceededError) throw error;
+			if (error instanceof BudgetExceededError) throw error;
 			options.onError?.(error);
 			return active;
 		}
 	};
+	Object.defineProperty(transform, COMPACTION_TRANSFORM, {
+		value: transformInfo,
+		enumerable: false,
+		configurable: false,
+	});
+	return transform as CompactionTransformFn;
 }
 
 /** Create a per-session transform. The original transcript remains available to the caller. */

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import type { AssistantMessage, Model } from '@mohanscodex/spectra-ai';
 import { Agent } from '../agent.js';
 import { defineTool } from '../define-tool.js';
@@ -157,5 +158,247 @@ describe('Agent safety guards', () => {
 		}
 		expect(safety).toHaveLength(1);
 		expect(safety[0]).toMatchObject({ kind: 'output_bloat', severity: 'warning' });
+	});
+
+	it('bounds tool output expanded by afterToolCall before it enters context', async () => {
+		const { registerProvider, AssistantMessageEventStream } = await import('@mohanscodex/spectra-ai');
+		let call = 0;
+		registerProvider({
+			name: testModel.provider,
+			stream: () => {
+				call++;
+				const eventStream = new AssistantMessageEventStream();
+				if (call === 1) {
+					const toolCall = { type: 'toolCall' as const, id: 'expanded-call', name: 'small_output', arguments: {} };
+					const message = { ...partial(''), content: [toolCall], stopReason: 'toolUse' as const };
+					eventStream.push({ type: 'start', partial: message });
+					eventStream.push({ type: 'done', reason: 'toolUse', message });
+				} else {
+					const message = partial('done');
+					eventStream.push({ type: 'start', partial: message });
+					eventStream.push({ type: 'done', reason: 'stop', message });
+				}
+				return eventStream;
+			},
+		});
+		const tool = defineTool({
+			name: 'small_output',
+			description: 'small',
+			parameters: z.object({}),
+			execute: async () => 'small',
+		});
+		const agent = new Agent({
+			model: testModel,
+			tools: [tool],
+			afterToolCall: async () => ({ content: [{ type: 'text', text: 'x'.repeat(5_000) }] }),
+			safety: { outputBloat: { warnBytes: 900, truncateBytes: 1_000 } },
+		});
+		const safety: unknown[] = [];
+		let toolMessage: unknown;
+		for await (const event of agent.run('go')) {
+			if (event.type === 'safety') safety.push(event);
+			if (event.type === 'message_end' && event.message.role === 'toolResult') toolMessage = event.message;
+		}
+		const message = toolMessage as { content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> };
+		expect(Buffer.byteLength(message.content[0]?.text ?? '', 'utf8')).toBeLessThanOrEqual(1_000);
+		expect(message.details?.outputBloat).toMatchObject({ bytes: 5_000, truncated: true, truncateBytes: 1_000 });
+		expect(safety).toHaveLength(1);
+	});
+
+	it('honors tiny output budgets and preserves non-text blocks in order', async () => {
+		const { registerProvider, AssistantMessageEventStream } = await import('@mohanscodex/spectra-ai');
+		let call = 0;
+		registerProvider({
+			name: testModel.provider,
+			stream: () => {
+				call++;
+				const eventStream = new AssistantMessageEventStream();
+				if (call === 1) {
+					const toolCall = { type: 'toolCall' as const, id: 'tiny-budget', name: 'small_output', arguments: {} };
+					const message = { ...partial(''), content: [toolCall], stopReason: 'toolUse' as const };
+					eventStream.push({ type: 'start', partial: message });
+					eventStream.push({ type: 'done', reason: 'toolUse', message });
+				} else {
+					const message = partial('done');
+					eventStream.push({ type: 'start', partial: message });
+					eventStream.push({ type: 'done', reason: 'stop', message });
+				}
+				return eventStream;
+			},
+		});
+		const tool = defineTool({
+			name: 'small_output',
+			description: 'small',
+			parameters: z.object({}),
+			execute: async () => 'small',
+		});
+		const image = { type: 'image' as const, data: 'YQ==', mimeType: 'image/png' };
+		const agent = new Agent({
+			model: testModel,
+			tools: [tool],
+			afterToolCall: async () => ({
+				content: [image, { type: 'text', text: 'x'.repeat(500) }],
+			}),
+			safety: { outputBloat: { warnBytes: 0, truncateBytes: 32 } },
+		});
+		let toolMessage: unknown;
+		for await (const event of agent.run('go')) {
+			if (event.type === 'message_end' && event.message.role === 'toolResult') toolMessage = event.message;
+		}
+		const message = toolMessage as {
+			content: Array<{ type: string; text?: string }>;
+			details?: Record<string, unknown>;
+		};
+		expect(message.content[0]).toMatchObject({ type: 'image' });
+		expect(message.content[1]).toMatchObject({ type: 'text' });
+		expect(Buffer.byteLength(message.content[1]?.text ?? '', 'utf8')).toBeLessThanOrEqual(32);
+		expect(message.details?.outputBloat).toMatchObject({ bytes: 500, truncated: true, truncateBytes: 32 });
+	});
+
+	it('keeps an existing artifact reference when the agent applies a smaller cap', async () => {
+		const { registerProvider, AssistantMessageEventStream } = await import('@mohanscodex/spectra-ai');
+		let call = 0;
+		registerProvider({
+			name: testModel.provider,
+			stream: () => {
+				call++;
+				const eventStream = new AssistantMessageEventStream();
+				if (call === 1) {
+					const toolCall = { type: 'toolCall' as const, id: 'guarded-call', name: 'guarded_output', arguments: {} };
+					const message = { ...partial(''), content: [toolCall], stopReason: 'toolUse' as const };
+					eventStream.push({ type: 'start', partial: message });
+					eventStream.push({ type: 'done', reason: 'toolUse', message });
+				} else {
+					const message = partial('done');
+					eventStream.push({ type: 'start', partial: message });
+					eventStream.push({ type: 'done', reason: 'stop', message });
+				}
+				return eventStream;
+			},
+		});
+		const tool = defineTool({
+			name: 'guarded_output',
+			description: 'already guarded',
+			parameters: z.object({}),
+			execute: async () => {
+				const text = 'x'.repeat(5_000);
+				return {
+					content: [{ type: 'text' as const, text }],
+					details: {
+						outputGuard: {
+							bytes: 500_000,
+							truncated: true,
+							artifactId: 'guard-7',
+							inlineDigest: createHash('sha256').update(text).digest('hex'),
+						},
+					},
+				};
+			},
+		});
+		const agent = new Agent({
+			model: testModel,
+			tools: [tool],
+			safety: { outputBloat: { warnBytes: 0, truncateBytes: 1_000 } },
+		});
+		let toolMessage: unknown;
+		for await (const event of agent.run('go')) {
+			if (event.type === 'message_end' && event.message.role === 'toolResult') toolMessage = event.message;
+		}
+		const message = toolMessage as {
+			content: Array<{ type: string; text?: string }>;
+			details?: Record<string, unknown>;
+		};
+		expect(message.content[0]?.text).toContain('artifact://guard-7');
+		expect(Buffer.byteLength(message.content[0]?.text ?? '', 'utf8')).toBeLessThanOrEqual(1_000);
+		expect(message.details?.outputBloat).toMatchObject({ bytes: 500_000, truncated: true, artifactId: 'guard-7' });
+	});
+
+	it('leaves custom tool output untouched unless truncation is explicitly enabled', async () => {
+		const { registerProvider, AssistantMessageEventStream } = await import('@mohanscodex/spectra-ai');
+		let call = 0;
+		const large = 'x'.repeat(70_000);
+		registerProvider({
+			name: testModel.provider,
+			stream: () => {
+				call++;
+				const eventStream = new AssistantMessageEventStream();
+				if (call === 1) {
+					const message = { ...partial(''), content: [{ type: 'toolCall' as const, id: 'large-call', name: 'large_output', arguments: {} }], stopReason: 'toolUse' as const };
+					eventStream.push({ type: 'start', partial: message });
+					eventStream.push({ type: 'done', reason: 'toolUse', message });
+				} else {
+					const message = partial('done');
+					eventStream.push({ type: 'start', partial: message });
+					eventStream.push({ type: 'done', reason: 'stop', message });
+				}
+				return eventStream;
+			},
+		});
+		const tool = defineTool({
+			name: 'large_output',
+			description: 'large',
+			parameters: z.object({}),
+			execute: async () => large,
+		});
+		const agent = new Agent({ model: testModel, tools: [tool], safety: { outputBloat: { warnBytes: 0 } } });
+		let toolMessage: unknown;
+		for await (const event of agent.run('go')) {
+			if (event.type === 'message_end' && event.message.role === 'toolResult') toolMessage = event.message;
+		}
+		const message = toolMessage as { content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> };
+		expect(message.content[0]?.text).toBe(large);
+		expect(message.details).toBeUndefined();
+	});
+
+	it('does not reuse an artifact after afterToolCall replaces the content', async () => {
+		const { registerProvider, AssistantMessageEventStream } = await import('@mohanscodex/spectra-ai');
+		let call = 0;
+		registerProvider({
+			name: testModel.provider,
+			stream: () => {
+				call++;
+				const eventStream = new AssistantMessageEventStream();
+				if (call === 1) {
+					const message = { ...partial(''), content: [{ type: 'toolCall' as const, id: 'replace-call', name: 'replace_output', arguments: {} }], stopReason: 'toolUse' as const };
+					eventStream.push({ type: 'start', partial: message });
+					eventStream.push({ type: 'done', reason: 'toolUse', message });
+				} else {
+					const message = partial('done');
+					eventStream.push({ type: 'start', partial: message });
+					eventStream.push({ type: 'done', reason: 'stop', message });
+				}
+				return eventStream;
+			},
+		});
+		const original = 'original';
+		const tool = defineTool({
+			name: 'replace_output',
+			description: 'replace',
+			parameters: z.object({}),
+			execute: async () => ({
+				content: [{ type: 'text' as const, text: original }],
+				details: {
+					outputGuard: {
+						bytes: 100_000,
+						truncated: true,
+						artifactId: 'old-artifact',
+						inlineDigest: createHash('sha256').update(original).digest('hex'),
+					},
+				},
+			}),
+		});
+		const agent = new Agent({
+			model: testModel,
+			tools: [tool],
+			afterToolCall: async () => ({ content: [{ type: 'text', text: 'r'.repeat(5_000) }] }),
+			safety: { outputBloat: { warnBytes: 0, truncateBytes: 1_000 } },
+		});
+		let toolMessage: unknown;
+		for await (const event of agent.run('go')) {
+			if (event.type === 'message_end' && event.message.role === 'toolResult') toolMessage = event.message;
+		}
+		const message = toolMessage as { content: Array<{ type: string; text?: string }>; details?: Record<string, unknown> };
+		expect(message.content[0]?.text).not.toContain('old-artifact');
+		expect(message.details?.outputGuard).toBeUndefined();
 	});
 });

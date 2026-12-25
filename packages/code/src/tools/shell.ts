@@ -8,7 +8,7 @@ import { join, resolve as resolvePath } from 'path';
 import { writeFileSync, mkdirSync, existsSync } from 'fs';
 
 const DEFAULT_TIMEOUT = 30 * 60 * 1000;
-const MAX_OUTPUT_LINES = 2000;
+const MAX_OUTPUT_LINES = 3000;
 const MAX_OUTPUT_BYTES = 50 * 1024;
 const SIGKILL_GRACE_MS = 200;
 const UPDATE_MIN_INTERVAL_MS = 100;
@@ -181,15 +181,16 @@ Be careful with destructive commands — seek permission for rm -rf, sudo, etc.`
 						setTimeout(() => {
 							if (!resolved) {
 								const combined = `${stdout}${stderr ? '\n' + stderr : ''}`;
-								const truncated = tailText(combined, MAX_OUTPUT_LINES, MAX_OUTPUT_BYTES);
+								const notice = `Shell tool terminated command after exceeding timeout ${effectiveTimeout} ms.\nIf this command is expected to take longer, retry with a larger timeout value.`;
+								const textBudget = Math.max(0, MAX_OUTPUT_BYTES - Buffer.byteLength(notice, 'utf8') - 2);
+								const truncated = tailText(combined, MAX_OUTPUT_LINES, textBudget);
 								finalize({
 									content: [
 										{
 											type: 'text',
 											text: [
 												truncated.text,
-												`Shell tool terminated command after exceeding timeout ${effectiveTimeout} ms.`,
-												'If this command is expected to take longer, retry with a larger timeout value.',
+												notice,
 											].filter(Boolean).join('\n\n'),
 										},
 									],
@@ -262,7 +263,10 @@ Be careful with destructive commands — seek permission for rm -rf, sudo, etc.`
 						const dir = truncationDir();
 						const outputPath = join(dir, `shell_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.txt`);
 						writeFileSync(outputPath, output, 'utf-8');
-						finalText = `...output truncated...\n\nFull output saved to: ${outputPath}\n\n` + finalText;
+						const prefix = `...output truncated...\n\nFull output saved to: ${outputPath}\n\n`;
+						const remaining = Math.max(0, MAX_OUTPUT_BYTES - Buffer.byteLength(prefix, 'utf8'));
+						const bounded = tailText(truncated.text, MAX_OUTPUT_LINES, remaining);
+						finalText = prefix + bounded.text;
 						finalize({
 							content: [{ type: 'text', text: finalText }],
 							details: { exitCode, command, truncated: true, outputPath },

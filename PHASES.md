@@ -940,7 +940,8 @@ Fit useful work into limited context windows.
 ### Delivered so far
 
 - Cache-aware tool-output pruning now runs only inside pressure-triggered compaction. It protects recent tool output and protected skill results, scales the 40K/20K pruning thresholds for smaller windows, requires meaningful savings before committing a prune-only reduction, preserves tool-call/result pairs, limits warm-cache rewrites to a small suffix unless the cache is cold, and rescues an oversized newest tool result in place. `read`, `glob`, and `grep` self-bound to a 50 KiB inline budget with artifact recovery and capped result counts.
-- Unified budget accounting, tool discovery, duplicate-read elision, stale-read refresh, incremental summaries and continuation are still pending.
+- Unified request accounting now covers instructions, role, tools, memory allowance, history, tool outputs, attachments and reply reserve. Duplicate/stale-read elision, incremental summaries, one-time continuation, bounded overflow recovery and cache-reuse reporting are implemented; every harness tool shares artifact-backed 50 KiB output bounds. Fixture replay covers 4K, 8K, 16K, 32K and 128K windows.
+- Tool discovery and activation remain deferred by product decision. The Phase 10 comparison against 9D and live-provider validation remain open.
 
 ### Acceptance
 

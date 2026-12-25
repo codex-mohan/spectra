@@ -42,6 +42,30 @@ describe('normalizeProviderError', () => {
 		expect(details.responseBody).toHaveLength(32_768);
 	});
 
+	it('classifies token-rate limits as retryable API failures instead of context overflow', () => {
+		const details = normalizeProviderError(Object.assign(new Error('Too many tokens per minute'), { statusCode: 429 }));
+		expect(details).toMatchObject({ kind: 'api', retryable: true, statusCode: 429 });
+	});
+
+	it('classifies explicit provider context-limit failures as overflow', () => {
+		const details = normalizeProviderError(new Error(
+			'400 Upstream request failed: Your request exceeded model token limit: 1048576 (requested: 2211114)',
+		));
+		expect(details).toMatchObject({ kind: 'context_overflow', retryable: false });
+	});
+
+	it('keeps tokens-per-request context failures classified as overflow', () => {
+		const details = normalizeProviderError(new Error(
+			'400 Context window exceeded: maximum 128000 tokens per request',
+		));
+		expect(details).toMatchObject({ kind: 'context_overflow', retryable: false });
+	});
+
+	it('does not classify an unrelated requested value as context overflow', () => {
+		const details = normalizeProviderError(Object.assign(new Error('Invalid field requested: 42'), { statusCode: 400 }));
+		expect(details).toMatchObject({ kind: 'api', statusCode: 400 });
+	});
+
 	it('classifies aborted requests without retrying', () => {
 		const details = normalizeProviderError(new Error('Request aborted'), { aborted: true });
 		expect(details).toMatchObject({ kind: 'aborted', retryable: false });

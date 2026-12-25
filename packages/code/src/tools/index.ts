@@ -319,7 +319,6 @@ function wrapExecute(tool: SpectraTool, security: SecurityManager, cwd: string):
 }
 
 function withOutputGuard(tool: AgentTool, cwd = process.cwd()): AgentTool {
-	if (tool.name === 'read' || tool.name === 'grep' || tool.name === 'glob') return tool;
 	const execute = tool.execute;
 	return {
 		...tool,
@@ -333,6 +332,12 @@ function withOutputGuard(tool: AgentTool, cwd = process.cwd()): AgentTool {
 			})).result;
 		},
 	};
+}
+
+function withoutOutputMetadata(details: unknown): unknown {
+	if (!details || typeof details !== 'object' || Array.isArray(details)) return details;
+	const { outputGuard: _outputGuard, outputBloat: _outputBloat, ...rest } = details as Record<string, unknown>;
+	return Object.keys(rest).length > 0 ? rest : undefined;
 }
 
 export function spectraToolToAgentTool(specTool: SpectraTool, security?: SecurityManager, cwd = process.cwd()): AgentTool {
@@ -358,7 +363,14 @@ export function spectraToolToAgentTool(specTool: SpectraTool, security?: Securit
 				sessionId: ctx.sessionId,
 				result: { content: result.content as unknown as Array<{ type: string; [key: string]: unknown }>, isError: result.isError },
 			});
-			if (after) result = { ...result, content: after.content as unknown as typeof result.content, isError: after.isError ?? result.isError };
+			if (after) {
+				result = {
+					...result,
+					content: after.content as unknown as typeof result.content,
+					isError: after.isError ?? result.isError,
+					details: withoutOutputMetadata(result.details),
+				};
+			}
 			const bloat = loadConfig(cwd).safety?.outputBloat;
 			if (bloat?.truncateBytes !== 0) {
 				result = (await guardToolOutput(specTool.name, result, {

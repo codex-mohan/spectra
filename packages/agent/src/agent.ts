@@ -1,4 +1,13 @@
-import { createAgentCompaction, inspectContextBudget } from './compaction.js';
+import {
+	cacheReuseFromUsage,
+	createAgentCompaction,
+	getCompactionTransformInfo,
+	inspectContextBudget,
+	type CompactionOptions,
+	type CompactionTransformFn,
+	type CompactionTransformInfo,
+} from './compaction.js';
+import { createHash } from 'node:crypto';
 import { AgentMemory, memoryByteBudget } from './memory.js';
 import { BudgetExceededError, RunBudget, canRetryRequest, type RunLimits } from './limits.js';
 import type {
@@ -49,6 +58,22 @@ function providerFailureFrom(message: AssistantMessage): ProviderErrorDetails | 
 	return typeof details.message === 'string' && typeof details.kind === 'string' && typeof details.retryable === 'boolean'
 		? details as ProviderErrorDetails
 		: undefined;
+}
+
+function isContextOverflowError(error: unknown): boolean {
+	return normalizeProviderError(error).kind === 'context_overflow';
+}
+
+function isContextOverflowMessage(message: AssistantMessage): boolean {
+	if (message.stopReason !== 'error') return false;
+	const details = providerFailureFrom(message);
+	if (details?.kind === 'context_overflow') return true;
+	return typeof message.errorMessage === 'string' && isContextOverflowError(new Error(message.errorMessage));
+}
+
+function isTerminalAssistantAnswer(message: AssistantMessage): boolean {
+	if (message.stopReason !== 'stop') return false;
+	return message.content.some((block) => block.type === 'text' && block.text.trim().length > 0);
 }
 type ResolvedProvenanceConfig = {
 	enabled: boolean;
@@ -232,6 +257,128 @@ export function parseStructuredOutput<T>(text: string, schema: ZodType<T>): T {
 	return parsed.data;
 }
 
+function formatOutputBytes(bytes: number): string {
+	if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+	return `${Math.round(bytes / 1024)} KiB`;
+}
+
+function truncateUtf8Head(text: string, maxBytes: number): string {
+	if (maxBytes <= 0) return '';
+	const buffer = Buffer.from(text, 'utf8');
+	if (buffer.length <= maxBytes) return text;
+	let end = maxBytes;
+	while (end > 0 && (buffer[end]! & 0xc0) === 0x80) end--;
+	return buffer.subarray(0, end).toString('utf8');
+}
+
+function truncateUtf8Tail(text: string, maxBytes: number): string {
+	if (maxBytes <= 0) return '';
+	const buffer = Buffer.from(text, 'utf8');
+	if (buffer.length <= maxBytes) return text;
+	let start = buffer.length - maxBytes;
+	while (start < buffer.length && (buffer[start]! & 0xc0) === 0x80) start++;
+	return buffer.subarray(start).toString('utf8');
+}
+
+function outputTextDigest(text: string): string {
+	return createHash('sha256').update(text).digest('hex');
+}
+
+function truncationMarker(bytes: number, maxBytes: number, artifactId?: string): string | undefined {
+	const full = artifactId
+		? `\n\n...[Output truncated: ${formatOutputBytes(bytes)} total; full output at artifact://${artifactId}]...\n\n`
+		: `\n\n...[Output truncated: ${formatOutputBytes(bytes)} total; narrow the request to inspect more.]...\n\n`;
+	if (Buffer.byteLength(full, 'utf8') <= maxBytes) return full;
+	const short = artifactId ? `\n...[artifact://${artifactId}]...\n` : '\n...[truncated]...\n';
+	if (Buffer.byteLength(short, 'utf8') <= maxBytes) return short;
+	return undefined;
+}
+
+function capToolOutput(result: ToolResult, truncateBytes: number | undefined): ToolResult {
+	if (truncateBytes === undefined || truncateBytes <= 0) return result;
+	const detailsRecord = result.details && typeof result.details === 'object'
+		? result.details as Record<string, unknown>
+		: undefined;
+	const outputGuard = detailsRecord?.outputGuard && typeof detailsRecord.outputGuard === 'object'
+		? detailsRecord.outputGuard as Record<string, unknown>
+		: undefined;
+	const candidateArtifactId = typeof outputGuard?.artifactId === 'string' && outputGuard.artifactId.length > 0
+		? outputGuard.artifactId
+		: undefined;
+	const text = result.content
+		.filter((block): block is Extract<ToolResult['content'][number], { type: 'text' }> => block.type === 'text')
+		.map(block => block.text)
+		.join('\n');
+	const currentDigest = outputTextDigest(text);
+	const guardMatches = typeof outputGuard?.inlineDigest === 'string' &&
+		outputGuard.inlineDigest === currentDigest;
+	const artifactId = candidateArtifactId && guardMatches
+		? candidateArtifactId
+		: undefined;
+	const bytes = Buffer.byteLength(text, 'utf8');
+	if (bytes <= truncateBytes) return result;
+	const reportedBytes = guardMatches && typeof outputGuard?.bytes === 'number' && Number.isFinite(outputGuard.bytes)
+		? Math.max(outputGuard.bytes, bytes)
+		: bytes;
+	const marker = truncationMarker(reportedBytes, truncateBytes, artifactId);
+	const preservedDetails = detailsRecord ? { ...detailsRecord } : undefined;
+	if (preservedDetails && !guardMatches) delete preservedDetails.outputGuard;
+	const outputBloat = {
+		bytes: reportedBytes,
+		truncated: true,
+		truncateBytes,
+		...(artifactId ? { artifactId } : {}),
+	};
+	const details = preservedDetails
+		? { ...preservedDetails, outputBloat }
+		: { outputBloat };
+	if (marker === undefined) {
+		const content: ToolResult['content'] = [];
+		let inserted = false;
+		for (const block of result.content) {
+			if (block.type !== 'text') {
+				content.push(block);
+			} else if (!inserted) {
+				content.push({ type: 'text', text: truncateUtf8Head(text, truncateBytes) });
+				inserted = true;
+			}
+		}
+		if (!inserted) content.push({ type: 'text', text: truncateUtf8Head(text, truncateBytes) });
+		return {
+			...result,
+			content,
+			details,
+		};
+	}
+	const markerBytes = Buffer.byteLength(marker, 'utf8');
+	const previewBytes = Math.max(0, truncateBytes - markerBytes);
+	const headBytes = Math.floor(previewBytes / 2);
+	const tailBytes = previewBytes - headBytes;
+	const replacement = truncateUtf8Head(text, headBytes) + marker + truncateUtf8Tail(text, tailBytes);
+	const content: ToolResult['content'] = [];
+	let inserted = false;
+	for (const block of result.content) {
+		if (block.type !== 'text') {
+			content.push(block);
+		} else if (!inserted) {
+			content.push({ type: 'text', text: replacement });
+			inserted = true;
+		}
+	}
+	if (!inserted) content.push({ type: 'text', text: replacement });
+	return {
+		...result,
+		content,
+		details,
+	};
+}
+
+function withoutOutputMetadata(details: unknown): unknown {
+	if (!details || typeof details !== 'object' || Array.isArray(details)) return details;
+	const { outputGuard: _outputGuard, outputBloat: _outputBloat, ...rest } = details as Record<string, unknown>;
+	return Object.keys(rest).length > 0 ? rest : undefined;
+}
+
 export class Agent {
 	private tools = new Map<string, AgentTool>();
 	private listeners: AgentEventListener[] = [];
@@ -251,7 +398,7 @@ export class Agent {
 	private afterToolCallHook?: AgentConfig['afterToolCall'];
 	private readonly contextOptions?: AgentConfig['context'];
 	readonly memory?: AgentMemory;
-	private compact?: AgentConfig['transformContext'];
+	private compact?: CompactionTransformFn;
 	private transformContextFn?: AgentConfig['transformContext'];
 	private beforeModelCallHook?: AgentConfig['beforeModelCall'];
 	private getApiKeyFn?: AgentConfig['getApiKey'];
@@ -268,6 +415,7 @@ export class Agent {
 	private repetitionDetector?: RepetitionDetector;
 	private repetitionWarnOnly = false;
 	private outputWarnBytes?: number;
+	private outputTruncateBytes?: number;
 	private _runMaxTurns?: number;
 	private _runContextMessages?: readonly ContextMessage[];
 	private _runStreamOptions?: StreamOptions;
@@ -605,12 +753,14 @@ export class Agent {
 				.map((content) => content.text)
 				.join('')
 			: '';
+		const usage = aggregateUsage(messages);
 		const result: AgentGenerateResult = {
 			text,
 			messages,
 			toolCalls,
 			toolResults,
-			usage: aggregateUsage(messages),
+			usage,
+			cacheReuse: cacheReuseFromUsage(this.model.provider, usage),
 			stopReason: finalAssistant?.stopReason ?? (this.errorMessage ? 'error' : 'stop'),
 		};
 		const errorMessage = finalAssistant?.errorMessage ?? this.errorMessage;
@@ -620,6 +770,8 @@ export class Agent {
 
 	private async runLoop(emit: EmitFn, budget?: RunBudget): Promise<void> {
 		let turns = 0;
+		let autoContinued = false;
+		let compactedDuringTurn = false;
 
 		while (!this.abortController?.signal.aborted) {
 			// Check maxTurns limit only if configured
@@ -634,20 +786,24 @@ export class Agent {
 				await emit({ type: 'turn_start' });
 			}
 			turns++;
-			let ctxMessages = [...this._messages];
+			const transformInput = [...this._messages];
+			let transformedMessages = [...transformInput];
+			let transformCompactionInfo: CompactionTransformInfo | undefined;
 
 			if (this.transformContextFn) {
-				const beforeHash = hashValue(ctxMessages);
-				const beforeMessageCount = ctxMessages.length;
+				const beforeHash = hashValue(transformedMessages);
+				const beforeMessageCount = transformedMessages.length;
 				try {
-					ctxMessages = await this.transformContextFn(ctxMessages, this.abortController!.signal);
-					const afterHash = hashValue(ctxMessages);
+					transformedMessages = await this.transformContextFn(transformedMessages, this.abortController!.signal);
+					transformCompactionInfo = getCompactionTransformInfo(this.transformContextFn);
+					if (transformCompactionInfo?.compacted) compactedDuringTurn = true;
+					const afterHash = hashValue(transformedMessages);
 					await this.emitAudit(
 						'context_transformed',
 						{
 							hook: 'transformContext',
 							beforeMessageCount,
-							afterMessageCount: ctxMessages.length,
+							afterMessageCount: transformedMessages.length,
 							beforeHash,
 							afterHash,
 							changed: beforeHash !== afterHash,
@@ -669,93 +825,186 @@ export class Agent {
 			}
 
 			const compaction = this.contextOptions?.compaction;
-			if (compaction) {
-				const baseConfig = compaction === true ? {} : compaction;
+			const compactionConfig: CompactionOptions = compaction === true || !compaction ? {} : compaction;
+			if (compaction && !this.compact) {
 				const self = this;
-				this.compact ??= createAgentCompaction({
-					...baseConfig,
+				this.compact = createAgentCompaction({
+					...compactionConfig,
 					get budget() {
-						return baseConfig.budget ?? self._runBudget;
+						return compactionConfig.budget ?? self._runBudget;
 					},
 				}, () => this.model,
 					async provider => (await this.getApiKeyFn?.(provider))
 						?? (provider === this.model.provider ? this._runStreamOptions?.apiKey ?? this.streamOptions?.apiKey : undefined),
 					() => {
-						const fixed = inspectContextBudget(this.buildContext([]), { countTokens: baseConfig.countTokens }).fixed;
-						const window = baseConfig.contextWindow ?? this.model.contextWindow;
+						const fixed = inspectContextBudget(this.buildContext([]), { countTokens: compactionConfig.countTokens }).fixed;
+						const window = compactionConfig.contextWindow ?? this.model.contextWindow;
 						return fixed + (this.memory ? Math.ceil(memoryByteBudget(window) / 4) : 0);
 					}, () => this._runStreamOptions?.maxTokens ?? this.streamOptions?.maxTokens);
-				ctxMessages = await this.compact(ctxMessages, this.abortController!.signal);
-				this.throwIfBudgetStopped();
-				if (this.abortController?.signal.aborted) break;
 			}
-			if (this.memory) {
-				ctxMessages = await this.memory.prepare(ctxMessages, this.model.contextWindow, this.abortController!.signal);
-				this.throwIfBudgetStopped();
-				if (this.abortController?.signal.aborted) break;
-			}
-			let context = this.buildContext(ctxMessages);
-			if (this.beforeModelCallHook) {
-				const beforeHash = hashValue(context);
-				try {
-					const result = await this.beforeModelCallHook(
-						this.createBeforeModelCallContext(context, turns),
+			const compactionInfo: CompactionTransformInfo | undefined = compaction
+				? getCompactionTransformInfo(this.compact)
+				: transformCompactionInfo;
+			let overflowRetries = 0;
+			let forceCompaction = false;
+			let assistantMessage: AssistantMessage | undefined;
+
+			requestLoop: for (;;) {
+				let ctxMessages = transformedMessages;
+				if (this.compact) {
+					ctxMessages = await this.compact(ctxMessages, this.abortController!.signal, { force: forceCompaction });
+					forceCompaction = false;
+					if (compactionInfo?.compacted) compactedDuringTurn = true;
+					this.throwIfBudgetStopped();
+					if (this.abortController?.signal.aborted) break requestLoop;
+				} else if (forceCompaction && transformCompactionInfo && this.transformContextFn) {
+					transformedMessages = await (this.transformContextFn as CompactionTransformFn)(
+						transformInput,
 						this.abortController!.signal,
+						{ force: true },
 					);
-					if (result?.messages !== undefined) context.messages = [...result.messages];
-					if (result?.contextMessages !== undefined) {
-						context.contextMessages = result.contextMessages.map((message) => ({ ...message }));
+					forceCompaction = false;
+					if (transformCompactionInfo.compacted) compactedDuringTurn = true;
+					this.throwIfBudgetStopped();
+					if (this.abortController?.signal.aborted) break requestLoop;
+					ctxMessages = transformedMessages;
+				}
+				if (this.memory) {
+					ctxMessages = await this.memory.prepare(ctxMessages, this.model.contextWindow, this.abortController!.signal);
+					this.throwIfBudgetStopped();
+					if (this.abortController?.signal.aborted) break requestLoop;
+				}
+				const context = this.buildContext(ctxMessages);
+				if (this.beforeModelCallHook) {
+					const beforeHash = hashValue(context);
+					try {
+						const result = await this.beforeModelCallHook(
+							this.createBeforeModelCallContext(context, turns),
+							this.abortController!.signal,
+						);
+						if (result?.messages !== undefined) context.messages = [...result.messages];
+						if (result?.contextMessages !== undefined) {
+							context.contextMessages = result.contextMessages.map((message) => ({ ...message }));
+						}
+						const afterHash = hashValue(context);
+						await this.emitAudit(
+							'context_prepared',
+							{ hook: 'beforeModelCall', iteration: turns, beforeHash, afterHash, changed: beforeHash !== afterHash },
+							emit,
+						);
+					} catch (err) {
+						await this.emitAudit(
+							'hook_error',
+							{
+								hook: 'beforeModelCall',
+								errorMessage: err instanceof Error ? err.message : String(err),
+								fallbackBehavior: 'aborted',
+							},
+							emit,
+						);
+						throw err;
 					}
-					const afterHash = hashValue(context);
-					await this.emitAudit(
-						'context_prepared',
-						{ hook: 'beforeModelCall', iteration: turns, beforeHash, afterHash, changed: beforeHash !== afterHash },
-						emit,
+				}
+
+				let requestBudget: ReturnType<typeof inspectContextBudget> | undefined;
+				if (compactionInfo) {
+					const window = compactionConfig.contextWindow ?? this.model.contextWindow;
+					const reply = this._runStreamOptions?.maxTokens ?? this.streamOptions?.maxTokens;
+					const reserveTokens = Math.max(compactionConfig.reserveTokens ?? 0, reply ?? 0) || undefined;
+					requestBudget = inspectContextBudget(context, {
+						...compactionConfig,
+						contextWindow: window,
+						...(reserveTokens !== undefined ? { reserveTokens } : {}),
+					});
+					const effectiveReply = reply ?? requestBudget.reply ?? 0;
+					if (requestBudget.threshold !== undefined && window && requestBudget.estimated + effectiveReply > window) {
+						const overflowMessage = 'Context overflow after compaction: ' + requestBudget.fixed + ' fixed, ' +
+							(requestBudget.history + requestBudget.toolOutputs + requestBudget.attachments) +
+							' message/output and ' + effectiveReply + ' reply tokens exceed ' + window;
+						if (compactionInfo && overflowRetries < compactionInfo.maxOverflowRetries) {
+							overflowRetries++;
+							forceCompaction = true;
+							await this.emitAudit(
+								'compaction_retry',
+								{ reason: 'preflight_overflow', attempt: overflowRetries, message: overflowMessage },
+								emit,
+							);
+							continue requestLoop;
+						}
+						throw new Error(overflowMessage);
+					}
+				}
+				const resolvedApiKey = (this.getApiKeyFn ? await this.getApiKeyFn(this.model.provider) : undefined)
+					?? this._runStreamOptions?.apiKey ?? this.streamOptions?.apiKey;
+				const opts = { ...this.streamOptions, ...this._runStreamOptions, apiKey: resolvedApiKey, signal: this.abortController?.signal };
+
+				try {
+					const deferContextOverflow = Boolean(
+						compactionInfo && overflowRetries < compactionInfo.maxOverflowRetries,
 					);
+					assistantMessage = await this.streamAssistantResponse(
+						context,
+						opts,
+						emit,
+						budget,
+						deferContextOverflow,
+					);
+					this.throwIfBudgetStopped();
 				} catch (err) {
+					if (
+						!(err instanceof BudgetExceededError) &&
+						isContextOverflowError(err) &&
+						compactionInfo &&
+						overflowRetries < compactionInfo.maxOverflowRetries
+					) {
+						const last = this._messages[this._messages.length - 1];
+						if (last?.role === 'assistant' && last.stopReason === 'error') this._messages.pop();
+						this._streamingMessage = undefined;
+						overflowRetries++;
+						forceCompaction = true;
+						await this.emitAudit(
+							'compaction_retry',
+							{ reason: 'provider_overflow', errorMessage: err instanceof Error ? err.message : String(err), attempt: overflowRetries },
+							emit,
+						);
+						continue requestLoop;
+					}
+					const failure = this._budgetError ?? err;
+					if (failure instanceof BudgetExceededError) this._budgetError = failure;
+					this._errorMessage = failure instanceof Error ? failure.message : String(failure);
+					const errorMsg = this.createErrorMessage(failure);
+					this._messages.push(errorMsg);
+					await emit({ type: 'message_start', message: errorMsg });
+					await emit({ type: 'message_end', message: errorMsg });
+					await emit({ type: 'agent_end', messages: this._messages });
+					return;
+				}
+
+				if (
+					assistantMessage.stopReason === 'error' &&
+					isContextOverflowMessage(assistantMessage) &&
+					compactionInfo &&
+					overflowRetries < compactionInfo.maxOverflowRetries
+				) {
+					if (this._messages[this._messages.length - 1] === assistantMessage) this._messages.pop();
+					this._streamingMessage = undefined;
+					overflowRetries++;
+					forceCompaction = true;
 					await this.emitAudit(
-						'hook_error',
+						'compaction_retry',
 						{
-							hook: 'beforeModelCall',
-							errorMessage: err instanceof Error ? err.message : String(err),
-							fallbackBehavior: 'aborted',
+							reason: 'provider_overflow',
+							errorMessage: assistantMessage.errorMessage ?? providerFailureFrom(assistantMessage)?.message ?? 'Context overflow',
+							attempt: overflowRetries,
 						},
 						emit,
 					);
-					throw err;
+					continue requestLoop;
 				}
+				break requestLoop;
 			}
 
-			if (compaction) {
-				const config = compaction === true ? {} : compaction;
-				const window = config.contextWindow ?? this.model.contextWindow;
-				const budget = inspectContextBudget(context, { ...config, contextWindow: window });
-				const reply = this._runStreamOptions?.maxTokens ?? this.streamOptions?.maxTokens ?? budget.reply ?? 0;
-				if (budget.threshold !== undefined && window && budget.estimated + reply > window) {
-					throw new Error('Context overflow after compaction: ' + budget.fixed + ' fixed, ' +
-						(budget.history + budget.attachments) + ' message and ' + reply + ' reply tokens exceed ' + window);
-				}
-			}
-			const resolvedApiKey = (this.getApiKeyFn ? await this.getApiKeyFn(this.model.provider) : undefined)
-				?? this._runStreamOptions?.apiKey ?? this.streamOptions?.apiKey;
-			const opts = { ...this.streamOptions, ...this._runStreamOptions, apiKey: resolvedApiKey, signal: this.abortController?.signal };
-
-			let assistantMessage: AssistantMessage;
-			try {
-				assistantMessage = await this.streamAssistantResponse(context, opts, emit, budget);
-				this.throwIfBudgetStopped();
-			} catch (err) {
-				const failure = this._budgetError ?? err;
-				if (failure instanceof BudgetExceededError) this._budgetError = failure;
-				this._errorMessage = failure instanceof Error ? failure.message : String(failure);
-				const errorMsg = this.createErrorMessage(failure);
-				this._messages.push(errorMsg);
-				await emit({ type: 'message_start', message: errorMsg });
-				await emit({ type: 'message_end', message: errorMsg });
-				await emit({ type: 'agent_end', messages: this._messages });
-				return;
-			}
-
+			if (!assistantMessage) break;
 			if (assistantMessage.stopReason === 'error' || assistantMessage.stopReason === 'aborted') {
 				this._errorMessage = assistantMessage.errorMessage ?? providerFailureFrom(assistantMessage)?.message ?? 'Model request failed';
 				await emit({ type: 'agent_end', messages: this._messages });
@@ -763,9 +1012,10 @@ export class Agent {
 			}
 			if (this.abortController?.signal.aborted) break;
 			const toolCalls = assistantMessage.content.filter((c): c is ToolCall => c.type === 'toolCall');
+			const cacheReuse = cacheReuseFromUsage(assistantMessage.provider, assistantMessage.usage);
 
 			if (toolCalls.length === 0) {
-				await emit({ type: 'turn_end', message: assistantMessage, toolResults: [] });
+				await emit({ type: 'turn_end', message: assistantMessage, toolResults: [], cacheReuse });
 				this.throwIfBudgetStopped();
 				if (this.pauseRequested) {
 					this.pauseRequested = false;
@@ -775,6 +1025,25 @@ export class Agent {
 				const drained = await this.drainEndOfTurnQueues(emit);
 				if (drained) {
 					turns = 0;
+					compactedDuringTurn = false;
+					continue;
+				}
+				if (
+					compactionInfo?.autoContinue &&
+					compactedDuringTurn &&
+					!autoContinued &&
+					!isTerminalAssistantAnswer(assistantMessage)
+				) {
+					autoContinued = true;
+					const continuation: Message = {
+						role: 'user',
+						content: 'Continue the unfinished work from where you left off. Do not repeat already completed steps. If the task is complete, provide the final answer.',
+						timestamp: Date.now(),
+						metadata: { kind: 'compaction-continuation' },
+					};
+					this._messages.push(continuation);
+					await emit({ type: 'message_start', message: continuation });
+					await emit({ type: 'message_end', message: continuation });
 					continue;
 				}
 				await emit({ type: 'agent_end', messages: this._messages });
@@ -788,7 +1057,7 @@ export class Agent {
 
 			this.throwIfBudgetStopped();
 			budget?.check();
-			await emit({ type: 'turn_end', message: assistantMessage, toolResults });
+			await emit({ type: 'turn_end', message: assistantMessage, toolResults, cacheReuse });
 			if (this.pauseRequested) {
 				this.pauseRequested = false;
 				await emit({ type: 'agent_end', messages: this._messages, paused: true });
@@ -798,6 +1067,7 @@ export class Agent {
 			const drained = await this.drainSteeringQueue(emit);
 			if (drained) {
 				turns = 0;
+				compactedDuringTurn = false;
 				continue;
 			}
 		}
@@ -844,16 +1114,23 @@ export class Agent {
 		opts: StreamOptions,
 		emit: EmitFn,
 		budget?: RunBudget,
+		deferContextOverflow = false,
 	): Promise<AssistantMessage> {
 		// Apply convertToLlm hook if provided
 		if (this.convertToLlmFn) {
 			context.messages = await this.convertToLlmFn(context.messages);
 		}
 
-		return this.streamWithRetry(context, opts, emit, budget);
+		return this.streamWithRetry(context, opts, emit, budget, deferContextOverflow);
 	}
 
-	private async streamWithRetry(context: Context, opts: StreamOptions, emit: EmitFn, budget?: RunBudget): Promise<AssistantMessage> {
+	private async streamWithRetry(
+		context: Context,
+		opts: StreamOptions,
+		emit: EmitFn,
+		budget?: RunBudget,
+		deferContextOverflow = false,
+	): Promise<AssistantMessage> {
 		const maxRetries = 3;
 		let lastError: Error | undefined;
 
@@ -864,7 +1141,7 @@ export class Agent {
 				budget?.attempt(this.model);
 				const message = await this.doStream(context, opts, emit, () => {
 					committed = true;
-				});
+				}, deferContextOverflow);
 				budget?.record(message.usage, this.model);
 				return message;
 			} catch (err) {
@@ -1027,7 +1304,16 @@ export class Agent {
 
 	private async warnOnOutputBloat(toolName: string, result: ToolResult, emit: EmitFn): Promise<void> {
 		if (this.outputWarnBytes === undefined) return;
-		const bytes = Buffer.byteLength(
+		const details = result.details && typeof result.details === 'object'
+			? result.details as Record<string, unknown>
+			: undefined;
+		const outputGuard = details?.outputGuard && typeof details.outputGuard === 'object'
+			? details.outputGuard as Record<string, unknown>
+			: undefined;
+		const observed = typeof outputGuard?.bytes === 'number' && Number.isFinite(outputGuard.bytes)
+			? outputGuard.bytes
+			: undefined;
+		const bytes = observed ?? Buffer.byteLength(
 			result.content.map((part) => part.type === 'text' ? part.text : '').join('\n'),
 			'utf8',
 		);
@@ -1046,9 +1332,21 @@ export class Agent {
 		opts: StreamOptions,
 		emit: EmitFn,
 		onVisible?: () => void,
+		deferContextOverflow = false,
 	): Promise<AssistantMessage> {
 		let partialMessage: AssistantMessage | null = null;
 		let addedPartial = false;
+		let messageStarted = false;
+		const hasVisibleContent = (message: AssistantMessage) => message.content.some((block) => {
+			if (block.type === 'text') return block.text.length > 0;
+			if (block.type === 'thinking') return block.thinking.length > 0;
+			return true;
+		});
+		const emitMessageStart = async (message: AssistantMessage) => {
+			if (messageStarted) return;
+			messageStarted = true;
+			await emit({ type: 'message_start', message: { ...message } });
+		};
 
 		const eventStream = stream(this.model, context, opts);
 
@@ -1063,7 +1361,7 @@ export class Agent {
 					this._messages.push(partialMessage);
 					addedPartial = true;
 					onVisible?.();
-					await emit({ type: 'message_start', message: { ...partialMessage } });
+					if (hasVisibleContent(partialMessage)) await emitMessageStart(partialMessage);
 					break;
 
 				case 'text_start':
@@ -1080,6 +1378,7 @@ export class Agent {
 						this._messages[this._messages.length - 1] = partialMessage;
 						this._streamingMessage = partialMessage;
 						onVisible?.();
+						await emitMessageStart(partialMessage);
 						await emit({ type: 'message_update', message: { ...partialMessage }, assistantMessageEvent: event });
 						if (event.type === 'text_delta' || event.type === 'thinking_delta') {
 							const detection = this.repetitionDetector?.push(
@@ -1097,6 +1396,17 @@ export class Agent {
 				case 'done':
 				case 'error':
 					const finalMessage = await eventStream.result();
+					if (
+						deferContextOverflow &&
+						!messageStarted &&
+						isContextOverflowMessage(finalMessage)
+					) {
+						if (addedPartial && this._messages[this._messages.length - 1] === partialMessage) {
+							this._messages.pop();
+						}
+						this._streamingMessage = undefined;
+						return finalMessage;
+					}
 					if (addedPartial) {
 						this._messages[this._messages.length - 1] = finalMessage;
 					} else {
@@ -1104,8 +1414,8 @@ export class Agent {
 					}
 					if (!addedPartial) {
 						onVisible?.();
-						await emit({ type: 'message_start', message: { ...finalMessage } });
 					}
+					await emitMessageStart(finalMessage);
 					await emit({ type: 'message_end', message: finalMessage });
 					this._streamingMessage = undefined;
 					return finalMessage;
@@ -1118,8 +1428,8 @@ export class Agent {
 		} else {
 			this._messages.push(finalMessage);
 			onVisible?.();
-			await emit({ type: 'message_start', message: { ...finalMessage } });
 		}
+		await emitMessageStart(finalMessage);
 		await emit({ type: 'message_end', message: finalMessage });
 		this._streamingMessage = undefined;
 		return finalMessage;
@@ -1350,7 +1660,7 @@ export class Agent {
 				);
 				if (override) {
 					if (override.content) {
-						result = { ...result, content: override.content };
+						result = { ...result, content: override.content, details: withoutOutputMetadata(result.details) };
 						wasOverridden = true;
 					}
 					if (override.isError !== undefined) isError = override.isError;
@@ -1393,6 +1703,7 @@ export class Agent {
 		}
 
 		await this.warnOnOutputBloat(toolCall.name, result, emit);
+		result = capToolOutput(result, this.outputTruncateBytes);
 
 		const msg: ToolResultMessage = {
 			role: 'toolResult',
@@ -1447,6 +1758,10 @@ export class Agent {
 		}
 		const warnBytes = safety?.outputBloat?.warnBytes ?? 50000;
 		this.outputWarnBytes = warnBytes > 0 ? warnBytes : undefined;
+		const truncateBytes = safety?.outputBloat?.truncateBytes;
+		this.outputTruncateBytes = typeof truncateBytes === 'number' && Number.isFinite(truncateBytes) && truncateBytes > 0
+			? Math.floor(truncateBytes)
+			: undefined;
 	}
 
 	private createBeforeModelCallContext(context: Context, iteration: number): BeforeModelCallContext {

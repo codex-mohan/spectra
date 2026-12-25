@@ -16,6 +16,7 @@ import type {
 } from '@mohanscodex/spectra-ai';
 import type { ZodType } from 'zod';
 import type { RunBudget, RunLimits } from './limits.js';
+import type { CacheReuseMetrics } from './compaction.js';
 export type { Context, ContextMessage } from '@mohanscodex/spectra-ai';
 
 /** Schema accepted by structured generation. */
@@ -98,7 +99,7 @@ export type AgentEvent =
 	| { type: 'agent_start' }
 	| { type: 'agent_end'; messages: Message[]; paused?: boolean }
 	| { type: 'turn_start' }
-	| { type: 'turn_end'; message: AssistantMessage; toolResults: ToolResultMessage[] }
+	| { type: 'turn_end'; message: AssistantMessage; toolResults: ToolResultMessage[]; cacheReuse?: CacheReuseMetrics }
 	| { type: 'message_start'; message: Message }
 	| { type: 'message_update'; message: AssistantMessage; assistantMessageEvent: AssistantMessageEvent }
 	| { type: 'message_end'; message: Message }
@@ -176,6 +177,8 @@ export interface RepetitionSafetyConfig {
 export interface OutputBloatSafetyConfig {
 	/** Emit a warning when a tool result reaches this many bytes. Default 50000. */
 	warnBytes?: number;
+	/** Opt in to keeping inline tool text within this many bytes; unset or 0 leaves output unchanged. */
+	truncateBytes?: number;
 }
 
 export interface SafetyConfig {
@@ -222,6 +225,8 @@ export interface AgentGenerateResult {
 	toolCalls: ToolCall[];
 	toolResults: ToolResultMessage[];
 	usage: Usage;
+	/** Prompt-cache reuse measured from the aggregate run usage. */
+	cacheReuse?: CacheReuseMetrics;
 	stopReason: StopReason;
 	errorMessage?: string;
 }

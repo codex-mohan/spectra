@@ -1,9 +1,10 @@
 import type { ToolResult } from '@mohanscodex/spectra-agent';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createReadTool } from '../tools/read.js';
 import { spectraToolToAgentTool } from '../tools/index.js';
+import { guardToolOutput } from '../security/output-guard.js';
 
 const temporaryDirectories: string[] = [];
 
@@ -95,6 +96,26 @@ describe('unified read tool', () => {
 		expect(artifactUri).toBeDefined();
 		expect(Buffer.byteLength(text, 'utf8')).toBeLessThanOrEqual(50 * 1024);
 		expect(await fs.readFile(path.join(cwd, '.spectra', 'artifacts', `${artifactUri![1]}.txt`), 'utf8')).toBe(content);
+	});
+
+	it('keeps the original artifact when a smaller outer guard tightens a self-bounded read', async () => {
+		const cwd = await temporaryDirectory();
+		await fs.writeFile(path.join(cwd, 'huge.txt'), 'x'.repeat(120_000));
+		const tool = createReadTool({ cwd });
+		const first = await tool.execute({ path: 'huge.txt:raw' }, { toolCallId: 'raw-large' });
+		const originalId = /artifact:\/\/(\d+)/.exec(resultText(first))?.[1];
+		expect(originalId).toBeDefined();
+		const put = vi.fn(async () => '99');
+		const tightened = await guardToolOutput('read', first, {
+			truncateBytes: 160,
+			artifactDir: path.join(cwd, '.spectra', 'artifacts'),
+			putArtifact: put,
+		});
+		expect(put).not.toHaveBeenCalled();
+		expect(resultText(tightened.result)).toContain(`artifact://${originalId}`);
+		expect(tightened.result.details).toMatchObject({
+			outputGuard: { artifactId: originalId, truncated: true },
+		});
 	});
 
 	it('does not emit a partial numbered line for a first line above the read budget', async () => {
